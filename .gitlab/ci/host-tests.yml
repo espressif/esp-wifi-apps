@@ -1,0 +1,11 @@
+# Host tests for ESP-NSD
+# TODO: Add host-based unit tests
+
+# Placeholder job to ensure the stage is not empty
+host_tests_placeholder:
+  stage: host_tests
+  tags: [build]
+  script:
+    - echo "Host tests stage placeholder"
+  rules:
+    - when: never  # Disabled until implemented

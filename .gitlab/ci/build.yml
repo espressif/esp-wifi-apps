@@ -1,0 +1,40 @@
+# Build jobs for ESP-NSD examples
+# Builds against ESP-IDF v5.2, v5.3, v5.4, v5.5, v6.0
+
+.build_template:
+  stage: build
+  tags: [build]
+  artifacts:
+    paths:
+      - "**/build*/bootloader/*.bin"
+      - "**/build*/partition_table/*.bin"
+      - "**/build*/*.bin"
+      - "**/build*/*.elf"
+      - "**/build*/*.map"
+      - "**/build*/flasher_args.json"
+      - "**/build*/config/sdkconfig.json"
+    expire_in: 1 week
+    when: always
+  script:
+    - pip install idf-build-apps
+    - idf-build-apps build -p examples --recursive
+
+build:idf-v5.2:
+  extends: .build_template
+  image: espressif/idf:release-v5.2
+
+build:idf-v5.3:
+  extends: .build_template
+  image: espressif/idf:release-v5.3
+
+build:idf-v5.4:
+  extends: .build_template
+  image: espressif/idf:release-v5.4
+
+build:idf-v5.5:
+  extends: .build_template
+  image: espressif/idf:release-v5.5
+
+build:idf-v6.0:
+  extends: .build_template
+  image: espressif/idf:latest
