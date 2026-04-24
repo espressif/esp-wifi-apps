@@ -1,0 +1,5 @@
+description: Wi-Fi Aware (NAN) based Network Service Discovery component
+version: "0.0.1"
+dependencies:
+  idf:
+    version: ">=5.2"

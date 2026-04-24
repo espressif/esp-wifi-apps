@@ -1,0 +1,357 @@
+/*
+ * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @file wifi_aware.h
+ * @brief Wi-Fi Aware (NAN) Network Service Discovery API
+ *
+ * Provides service advertisement, discovery, and NAN datapath connection
+ * without requiring an access point. Compatible with DNS-SD style TXT records.
+ */
+
+#pragma once
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include "esp_err.h"
+#include "esp_idf_version.h"
+#include "esp_nan.h"
+#include "esp_netif_types.h"
+#include "lwip/inet.h"
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+#define WA_NDPE_SUPPORT     1
+#else
+#define WA_NDPE_SUPPORT     0
+#endif
+
+#ifdef CONFIG_ESP_WIFI_NAN_SECURITY
+#define WA_SECURE_NDP_SUPPORTED  1
+#else
+#define WA_SECURE_NDP_SUPPORTED  0
+#endif
+
+#ifdef CONFIG_ESP_WIFI_NAN_PAIRING
+#define WA_PAIRING_SUPPORTED     1
+#else
+#define WA_PAIRING_SUPPORTED     0
+#endif
+
+/**
+ * @brief Transport protocol for service discovery
+ */
+typedef enum {
+    WA_PROTO_TCP = 0,   /**< TCP protocol */
+    WA_PROTO_UDP,       /**< UDP protocol */
+} wa_proto_t;
+
+/**
+ * @brief External trigger that brings up Wi-Fi Aware
+ *
+ * Reserved for future out-of-band activation mechanisms (e.g. BLE-triggered NAN).
+ * Currently only WA_TRIGGER_NONE is supported, meaning the stack is brought up
+ * directly by wifi_aware_init() with no external trigger.
+ */
+typedef enum {
+    WA_TRIGGER_NONE = 0,    /**< No external trigger; stack is started by wifi_aware_init() */
+} wa_trigger_t;
+
+/**
+ * @brief Wi-Fi Aware init configuration
+ */
+typedef struct {
+    wa_trigger_t trigger;   /**< External trigger source (currently WA_TRIGGER_NONE only) */
+    char *hostname;         /**< Device hostname (SRV target). Must be unique per device. Required for advertising. */
+} wa_init_config_t;
+
+#if WA_PAIRING_SUPPORTED
+/**
+ * @brief Identifying info about a pairing peer (advertised and parsed from TXT records)
+ *
+ * Each field is a NUL-terminated string, max 15 chars (buffer size 16).
+ */
+typedef struct {
+    char vendor_name[16];   /**< Vendor identifier (max 15 chars) */
+    char model_name[16];    /**< Model identifier (max 15 chars) */
+    char pairing_name[16];  /**< Pairing-specific alias used to refer to the peer (max 15 chars) */
+} wa_pairing_info_t;
+#endif /* WA_PAIRING_SUPPORTED */
+
+/**
+ * @brief Service descriptor (service type + optional subtype + transport)
+ *
+ * Identifies a DNS-SD style service. Used by discovery and embedded in
+ * advertisement configs.
+ */
+typedef struct {
+    const char *service_type;   /**< Service type, max 15 chars, case-insensitive. Provide without leading underscore;
+                                     the stack prepends it. Recommended to use a name from the IANA service name
+                                     registry (e.g., "http"). */
+    const char *service_subtype;/**< Optional subtype label, max 15 chars, case-insensitive. Provide without leading
+                                     underscore; the stack prepends it. NULL if unused. */
+    wa_proto_t proto;           /**< Transport protocol (WA_PROTO_TCP or WA_PROTO_UDP) */
+} wa_service_info_t;
+
+/**
+ * @brief Service advertisement configuration (PTR / discovery)
+ */
+typedef struct {
+    const char *instance_name;  /**< User-friendly instance name, max 63 chars; spaces and punctuation allowed.
+                                     Must be unique within this service type and is used to refer to this
+                                     service instance (e.g., "My Printer"). */
+    const char *service_type;   /**< Service type, max 15 chars, case-insensitive. Provide without leading underscore;
+                                     the stack prepends it. Recommended to use a name from the IANA service name
+                                     registry (e.g., "http"). */
+    const char *service_subtype;/**< Optional subtype label, max 15 chars, case-insensitive. Provide without leading
+                                     underscore; the stack prepends it. Can be used to further identify or filter
+                                     services within a service type (e.g., "printer"). NULL if unused. */
+    wa_proto_t proto;           /**< Transport protocol (WA_PROTO_TCP or WA_PROTO_UDP) */
+#if WA_PAIRING_SUPPORTED
+    const wa_pairing_info_t *pairing_info;  /**< Optional pairing identification info; NULL if unused */
+#endif
+} wa_service_cfg_t;
+
+/**
+ * @brief NAN datapath security mode
+ */
+typedef enum {
+    WA_SEC_OPEN,                /**< No security (open datapath) */
+    WA_SEC_PWD,                 /**< Passphrase-based authentication */
+    WA_SEC_PIN_PAIRING,         /**< PIN-code bootstrapped pairing */
+    WA_SEC_BOTH_PWD_PIN_PAIRING,/**< Simultaneous Passphrase-based security and PIN-code based Pairing */
+} wa_security_mode_t;
+
+/**
+ * @brief Bootstrap method for pairing
+ *
+ * Defined unconditionally so it can be referenced by the public wa_matched_peer_t
+ * regardless of whether pairing is enabled in this build.
+ */
+typedef enum {
+    WA_BOOTSTRAP_NONE = 0,  /**< No compatible bootstrap method was negotiated with the peer */
+    WA_BOOTSTRAP_PINCODE,   /**< 6-digit PIN code (peer displays, we type it via keypad) */
+} wa_bootstrap_method_t;
+
+/**
+ * @brief Public view of a matched peer (discovery callback only sees this)
+ *
+ * Contains instance name and parsed TXT key/value pairs; internal NAN state
+ * is in wa_peer_record_t.
+ */
+typedef struct wa_matched_peer {
+    char *instance_name;                    /**< Instance name (e.g., "My Printer") */
+#if WA_PAIRING_SUPPORTED
+    wa_pairing_info_t pairing_info;         /**< Vendor / model / pairing names advertised by the peer (empty strings if not advertised) */
+#endif
+    wa_security_mode_t mode;                /**< Security mode for the NAN datapath */
+    wa_bootstrap_method_t selected_method;  /**< Pairing bootstrap method negotiated with this peer (WA_BOOTSTRAP_NONE if pairing is disabled or no compatible method) */
+    struct wa_matched_peer *next;           /**< Next node in list (NULL at tail) */
+} wa_matched_peer_t;
+
+/**
+ * @brief Callback invoked when service discovery completes
+ *
+ * @param records Linked list of discovered peers (wa_matched_peer_t). Do not free; list is valid only for the duration of the callback.
+ */
+typedef void (*wa_discovery_callback_t)(wa_matched_peer_t *records);
+
+/**
+ * @brief Service discovery match configuration
+ */
+typedef struct {
+    uint32_t timeout;                  /**< Discovery window in seconds */
+    wa_discovery_callback_t callback;  /**< Callback invoked with the discovered peer list */
+    bool stop_on_first_match;          /**< If true, end discovery as soon as the first peer matches:
+                                            the timer is cancelled and the callback is invoked with
+                                            that first peer instead of waiting for the full timeout */
+} wa_match_cfg_t;
+
+#if WA_PAIRING_SUPPORTED
+/**
+ * @brief Callback for incoming pairing bootstrapping requests
+ *
+ * @param peer_mac MAC address of the peer requesting pairing
+ * @param info     Pairing info advertised by the peer (NULL if unavailable)
+ * @return true to accept the pairing request, false to reject
+ */
+typedef bool (*wa_pairing_request_cb_t)(const uint8_t peer_mac[6], const wa_pairing_info_t *info);
+
+/** Callback when PIN-code bootstrap is established (same signature as wa_pairing_request_cb_t). */
+typedef wa_pairing_request_cb_t pairing_bootstrap_cb_t;
+#endif /* WA_PAIRING_SUPPORTED */
+
+#if WA_SECURE_NDP_SUPPORTED
+/**
+ * @brief Password-based security configuration
+ */
+typedef struct {
+    char password[64];             /**< Passphrase (NULL-terminated, min 8, max 63 characters) */
+} wa_password_cfg_t;
+#endif /* WA_SECURE_NDP_SUPPORTED */
+
+#if WA_PAIRING_SUPPORTED
+/**
+ * @brief PIN-code pairing security configuration
+ */
+typedef struct {
+    bool caching_enabled;           /**< Cache pairing keys for faster reconnection */
+    pairing_bootstrap_cb_t cb;      /**< Callback invoked WiFi context when PIN Code method is established.
+                                         Service Advertiser needs to generate a 6 digit PIN (and optionally
+                                         display it). Service Discoverer needs to obtain it Out-of-Band.
+                                         Both need to set it using wifi_aware_set_credential */
+} wa_pin_pairing_cfg_t;
+#endif /* WA_PAIRING_SUPPORTED */
+
+/**
+ * @brief NAN datapath security configuration
+ *
+ * Choose mode and fill the corresponding field (pwd and/or pairing).
+ */
+typedef struct {
+    wa_security_mode_t mode;        /**< Security mode for the NAN datapath */
+#if WA_SECURE_NDP_SUPPORTED
+    wa_password_cfg_t pwd;          /**< Password config; valid when mode is WA_SEC_PWD or WA_SEC_BOTH_PWD_PIN_PAIRING */
+#endif
+#if WA_PAIRING_SUPPORTED
+    wa_pin_pairing_cfg_t pairing;  /**< Pairing config; valid when mode is WA_SEC_PIN_PAIRING or WA_SEC_BOTH_PWD_PIN_PAIRING */
+#endif
+} wa_dp_security_cfg_t;
+
+/**
+ * @brief Initialize Wi-Fi Aware service discovery
+ *
+ * @param config Init configuration (trigger, hostname). Can be NULL for defaults (WA_TRIGGER_NONE, NULL hostname).
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t wifi_aware_init(const wa_init_config_t *config);
+
+/**
+ * @brief Deinitialize Wi-Fi Aware service discovery
+ *
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t wifi_aware_deinit(void);
+
+#if WA_PAIRING_SUPPORTED
+/**
+ * @brief Send a pairing bootstrap request to a discovered peer
+ *
+ * Initiates the bootstrap exchange only; pairing itself is not started here.
+ *
+ * @param device_name Identifier from discovery — either the peer's instance name
+ *                    or its pairingName TXT entry (resolved internally)
+ * @param method Bootstrap method to use (e.g. WA_BOOTSTRAP_PINCODE)
+ * @return ESP_OK on success
+ */
+esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_method_t method);
+
+/**
+ * @brief Respond to an incoming pairing bootstrap request
+ *
+ * Sends only the bootstrap response (accept/reject) to the peer identified by
+ * the matched instance name. Must be called from the pairing request callback
+ * context or after a bootstrap indication is delivered to the application.
+ *
+ * @param instance_name Instance name of the peer that issued the bootstrap request
+ * @param accept true to accept the bootstrap request, false to reject
+ * @return ESP_OK on success
+ */
+esp_err_t wifi_aware_bootstrap_response(const char *instance_name, bool accept);
+
+/**
+ * @brief Start the NAN pairing exchange with the most recently bootstrapped peer
+ *
+ * Call after a successful bootstrap exchange:
+ *   - Responder: from the BOOTSTRAP_INDICATION handler (after sending the
+ *     bootstrap response).
+ *   - Initiator: from the BOOTSTRAP_COMPLETED handler.
+ * The peer identity and local role are resolved from the cached bootstrap
+ * context; the caller only supplies the shared credential (e.g. PIN).
+ *
+ * @param cred Pairing credential to use for this exchange (e.g. PIN in range
+ *             NAN_PAIRING_PINCODE_MIN..NAN_PAIRING_PINCODE_MAX).
+ * @return ESP_OK on success
+ */
+esp_err_t wifi_aware_pairing_start(union pairing_cred_t *cred);
+#endif
+
+/**
+ * @brief Discover services matching a descriptor
+ *
+ * When the callback is invoked, the discoverer may request pairing (if the peer uses secure NDP)
+ * and then call wifi_aware_request_connection() to establish a datapath.
+ *
+ * @param desc Service descriptor (service_type, optional service_subtype, proto)
+ * @param security Datapath security requirements (NULL for open only)
+ * @param match Match configuration (timeout, callback, stop_on_first_match)
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp_security_cfg_t *security,
+                                      const wa_match_cfg_t *match);
+
+/**
+ * @brief Stop an active service discovery
+ *
+ * Resolves the subscribe instance from the descriptor and stops it: the
+ * discovery timer is cancelled, any datapaths established for this service are
+ * torn down, discovered peer records are freed, and the NAN subscribe service
+ * is cancelled.
+ *
+ * @param desc Service descriptor used to start discovery (service_type, proto)
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND if no matching discovery is active
+ */
+esp_err_t wifi_aware_stop_discovery(const wa_service_info_t *desc);
+
+/**
+ * @brief Request a NAN datapath connection to a discovered service
+ *
+ * Initiates a NAN datapath request to the peer that published the given
+ * instance and blocks until an IPv6 link is established (10 s timeout).
+ *
+ * @param[in]  device_name Identifier from discovery — either the peer's instance
+ *                         name or its pairingName TXT entry (resolved internally)
+ * @param[out] ip6_addr    Peer IPv6 link-local address (can be NULL)
+ * @param[out] port        Peer service port number (can be NULL)
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND if device unknown,
+ *         ESP_ERR_TIMEOUT if IPv6 link not established in time
+ */
+esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *ip6_addr, uint16_t *port);
+
+/**
+ * @brief Advertise a service over NAN
+ *
+ * Hostname is taken from wifi_aware_init() config (or Kconfig default).
+ *
+ * @param service_cfg Service configuration (instance name, type, proto, TXT records)
+ * @param port Service port number for the NAN datapath
+ * @param security Datapath security configuration (NULL for open datapath)
+ * @param timeout Advertisement timeout in seconds (0 = no timeout)
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t port,
+                                       wa_dp_security_cfg_t *security, uint32_t timeout);
+
+/**
+ * @brief Stop advertising a service
+ *
+ * Resolves the publish instance from the descriptor (matched by service_type,
+ * proto and instance_name) and stops it: any datapaths established for this
+ * service are torn down and the NAN publish service is cancelled.
+ *
+ * @param service_cfg Service configuration used to start advertising
+ *                    (instance_name, service_type, proto)
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND if no matching advertisement is active
+ */
+esp_err_t wifi_aware_stop_advertise(const wa_service_cfg_t *service_cfg);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,19 @@
+menu "Example Configuration"
+
+    config EXAMPLE_NAN_PASSPHRASE
+        string "NAN datapath passphrase"
+        default "password"
+        depends on ESP_WIFI_NAN_SECURITY
+        help
+            Passphrase for NCS-SK-128 NAN datapath security (8-63 characters).
+
+    config EXAMPLE_NAN_PAIRING_PIN
+        int "Static pairing PIN (6 digits)"
+        range 0 999999
+        default 0
+        depends on ESP_WIFI_NAN_PAIRING
+        help
+            6-digit PIN used for NAN pairing. Must match the PIN shown on the
+            publisher.
+
+endmenu

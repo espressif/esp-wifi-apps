@@ -1,6 +1,14 @@
 # Build jobs for ESP-NSD examples
 # Builds against ESP-IDF v5.2, v5.3, v5.4, v5.5, v6.0
 
+variables:
+  # Registry prefix for the espressif/idf images. Empty = pull directly from
+  # Docker Hub (default). To cache/accelerate pulls, set this CI/CD variable to:
+  #   - "${CI_DEPENDENCY_PROXY_IMAGE_PREFIX}/"  -> GitLab Dependency Proxy, or
+  #   - "<internal-registry-mirror>/"           -> on-network registry mirror
+  # (keep the trailing slash).
+  IDF_IMAGE_PREFIX: ""
+
 .build_template:
   stage: build
   tags: [build]
@@ -21,20 +29,38 @@
 
 build:idf-v5.2:
   extends: .build_template
-  image: espressif/idf:release-v5.2
+  image:
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v5.2
+    pull_policy: if-not-present
 
 build:idf-v5.3:
   extends: .build_template
-  image: espressif/idf:release-v5.3
+  image:
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v5.3
+    pull_policy: if-not-present
 
 build:idf-v5.4:
   extends: .build_template
-  image: espressif/idf:release-v5.4
+  image:
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v5.4
+    pull_policy: if-not-present
 
 build:idf-v5.5:
   extends: .build_template
-  image: espressif/idf:release-v5.5
+  image:
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v5.5
+    pull_policy: if-not-present
 
 build:idf-v6.0:
   extends: .build_template
-  image: espressif/idf:latest
+  image:
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v6.0
+    pull_policy: always
+
+# TODO: Enable v6.1 before first release
+# Tracks the moving "latest" tag, so always re-pull to avoid pinning a stale image.
+#build:idf-v6.1:
+#  extends: .build_template
+#  image:
+#    name: ${IDF_IMAGE_PREFIX}espressif/idf:latest
+#    pull_policy: always
