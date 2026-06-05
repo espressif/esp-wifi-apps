@@ -1,0 +1,40 @@
+menu "Example Configuration"
+
+    config EXAMPLE_PORT
+        int "Port"
+        range 0 65535
+        default 3333
+        help
+            Local port the example server will listen on.
+
+    config EXAMPLE_NAN_PASSPHRASE
+        string "NAN datapath passphrase"
+        default "password"
+        depends on ESP_WIFI_NAN_SECURITY
+        help
+            Passphrase for NCS-SK-128 NAN datapath security (8-63 characters).
+
+    choice EXAMPLE_NAN_PAIRING_PIN_MODE
+        prompt "NAN pairing PIN mode"
+        depends on ESP_WIFI_NAN_PAIRING
+        default EXAMPLE_NAN_PAIRING_PIN_STATIC
+        help
+            Static uses a fixed PIN from menuconfig. Dynamic generates a random
+            6-digit PIN at startup.
+
+        config EXAMPLE_NAN_PAIRING_PIN_STATIC
+            bool "Static PIN"
+
+        config EXAMPLE_NAN_PAIRING_PIN_DYNAMIC
+            bool "Dynamic PIN (random)"
+    endchoice
+
+    config EXAMPLE_NAN_PAIRING_PIN
+        int "Static pairing PIN (6 digits)"
+        range 0 999999
+        default 0
+        depends on ESP_WIFI_NAN_PAIRING && EXAMPLE_NAN_PAIRING_PIN_STATIC
+        help
+            6-digit PIN used for NAN pairing when static PIN mode is selected.
+
+endmenu

@@ -1,0 +1,27 @@
+# idf-build-apps configuration for ESP-NSD
+# https://docs.espressif.com/projects/idf-build-apps/en/latest/references/config_file.html
+
+config_rules = ['sdkconfig.ci=default', 'sdkconfig.ci.*=', '=default']
+
+recursive = true
+check_warnings = true
+keep_going = true
+
+# The NAN secure-datapath / pairing Kconfig options are experimental and only
+# exist on some IDF versions. The examples request them in sdkconfig.defaults;
+# on IDF versions without them, kconfgen emits an "unknown kconfig symbol"
+# warning. Ignore just those so check_warnings doesn't fail the cross-version
+# build (the options still take effect where they exist).
+ignore_warning_strs = [
+    "unknown kconfig symbol 'ESP_WIFI_NAN_SECURITY'",
+    "unknown kconfig symbol 'ESP_WIFI_NAN_PAIRING'",
+]
+
+build_dir = "build_@t_@w"
+build_log_filename = "build.log"
+size_json_filename = "size.json"
+
+collect_app_info_filename = "app_info_@p.txt"
+
+check_manifest_rules = true
+manifest_filepatterns = ['**/.build-test-rules.yml']

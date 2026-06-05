@@ -1,0 +1,11 @@
+# Pre-check jobs for ESP-NSD
+# TODO: Add pre-commit checks, linting, etc.
+
+# Placeholder job to ensure the stage is not empty
+pre_check_placeholder:
+  stage: pre_check
+  tags: [build]
+  script:
+    - echo "Pre-check stage placeholder"
+  rules:
+    - when: never  # Disabled until implemented

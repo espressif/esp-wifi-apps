@@ -1,0 +1,18 @@
+# ESP-NSD Build Test Rules
+# Manifest for building examples
+
+.default_rules: &default_rules
+  disable:
+    - if: SOC_WIFI_NAN_SUPPORT != 1
+      reason: Wi-Fi Aware (NAN) requires SOC_WIFI_NAN_SUPPORT
+    - if: IDF_TARGET in ["esp32h21", "esp32h4"]
+      temporary: true
+      reason: not supported yet
+
+# UDP Client example
+examples/udp_client:
+  <<: *default_rules
+
+# UDP Server example
+examples/udp_server:
+  <<: *default_rules

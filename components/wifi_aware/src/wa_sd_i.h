@@ -1,0 +1,99 @@
+/*
+ * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Internal header for Wi-Fi Aware (wa_init.c and wa_sd.c).
+ * Shared state and wa_sd_* helpers; wa_peer_record_t for discovery.
+ * Not for use by application code.
+ */
+
+#pragma once
+
+#include "wifi_aware.h"
+#include "esp_nan.h"
+#include "esp_netif_types.h"
+#include "lwip/inet.h"
+
+#ifndef ETH_ALEN
+#define ETH_ALEN 6
+#endif
+
+/* Shared state (defined in wa_init.c, used in wa_sd.c) */
+extern esp_netif_t *s_nan_netif;
+extern const char *s_config_hostname;
+
+/* Called from wifi_aware_init() after NAN is started */
+void wa_sd_register_nan_handlers(void);
+
+/* Called from wifi_aware_deinit() before NAN is stopped */
+void wa_sd_unregister_nan_handlers(void);
+
+/* Called from wifi_aware_deinit() to free records and clear state in wa_sd */
+void wa_sd_cleanup_resources(void);
+
+#if WA_PAIRING_SUPPORTED
+/* Cached bootstrap context (set in wa_sd.c, consumed in wa_pairing.c).
+ * Populated for both peers:
+ *   - Responder: in BOOTSTRAP_INDICATION (self_role = RESPONDER)
+ *   - Initiator: in BOOTSTRAP_COMPLETED on success (self_role = INITIATOR)
+ */
+typedef struct {
+    bool valid;
+    enum nan_pairing_role self_role;
+    uint8_t peer_svc_id;
+    uint8_t own_svc_id;
+    uint8_t peer_nmi[ETH_ALEN];
+    uint16_t selected_method;
+} wa_pending_pairing_t;
+
+extern wa_pending_pairing_t s_pending_pairing;
+
+/**
+ * @brief Pick a pairing bootstrap method compatible with our security config
+ *
+ * Defined in wa_pairing.c (pairing-only). Checks the peer's advertised
+ * bootstrapping methods bitmap (from the svc_match event) against our security
+ * mode. We act as the keypad / initiator, so the peer must advertise the
+ * matching "display" side.
+ *
+ * @param mode          Our security mode for this service
+ * @param pairing_setup Whether the peer advertised pairing setup
+ * @param peer_methods  Peer's advertised bootstrapping methods bitmap
+ * @return WA_BOOTSTRAP_* value to use, or WA_BOOTSTRAP_NONE if none compatible
+ */
+wa_bootstrap_method_t wa_select_bootstrap_method(wa_security_mode_t mode,
+                                                 uint8_t pairing_setup, uint16_t peer_methods);
+#endif
+
+/**
+ * @brief Internal peer record (full NAN/discovery state)
+ *
+ * Layout: the first four fields match wa_matched_peer_t so that
+ * (wa_matched_peer_t *)wa_peer_record_ptr is valid for the discovery callback.
+ */
+typedef struct wa_peer_record {
+    /* Public-facing fields — MUST match the layout of wa_matched_peer_t exactly */
+    char *instance_name;
+#if WA_PAIRING_SUPPORTED
+    wa_pairing_info_t pairing_info;         /* Vendor / model / pairing names */
+#endif
+    wa_security_mode_t mode;                /* Peer's security mode */
+    wa_bootstrap_method_t selected_method;  /* Pairing bootstrap method to use with this peer */
+    struct wa_peer_record *next;
+
+    /* Internal-only fields */
+    char *service_name;           /* Service name (e.g., "_http._tcp") */
+    uint8_t publish_id;
+    uint8_t subscribe_id;
+    uint8_t ndp_id;
+    uint8_t nmi_addr[ETH_ALEN];
+    ip6_addr_t ipv6_addr;
+    uint16_t port;
+    char hostname[64];
+    bool ndpe_support;
+    bool srv_received;
+} wa_peer_record_t;
+
+/* Find a peer record by instance name (used by wa_pairing.c) */
+wa_peer_record_t *wa_sd_find_peer_by_name(const char *instance_name);
