@@ -2,15 +2,17 @@ stages:
   - pre_check
   - build
   - host_tests
+  - target_test
   - deploy
 
 include:
   - local: ".gitlab/ci/pre-check.yml"
   - local: ".gitlab/ci/build.yml"
   - local: ".gitlab/ci/host-tests.yml"
+  - local: ".gitlab/ci/target-tests.yml"
   - local: ".gitlab/ci/deploy.yml"
 
 workflow:
   rules:
-    - if: $CI_COMMIT_REF_NAME == "main"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

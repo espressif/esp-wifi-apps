@@ -1,0 +1,9 @@
+# Python dependencies for the Wi-Fi Aware pytest target test.
+# Works both in CI and locally. See README.md for how to run.
+#
+# pytest is pinned explicitly so a fresh local virtualenv has everything it
+# needs (the ESP-IDF CI image already ships pytest). The two pytest-embedded
+# plugins pull in the embedded core, the IDF service (IdfDut), and esptool.
+pytest~=8.3
+pytest-embedded-serial-esp~=1.11
+pytest-embedded-idf~=1.11

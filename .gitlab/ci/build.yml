@@ -23,6 +23,17 @@ variables:
       - "**/build*/config/sdkconfig.json"
     expire_in: 1 week
     when: always
+  before_script:
+    # Append a per-pipeline random byte to the Wi-Fi Aware service type so
+    # concurrent CI runs (or nearby benches) don't collide on NAN discovery.
+    # The same suffix is written to both server and client so they still match.
+    - |
+      SERVICE_SUFFIX=$(od -An -N1 -tx1 /dev/urandom | tr -d ' ')
+      echo "Using Wi-Fi Aware service type suffix: ${SERVICE_SUFFIX}"
+      for cfg in examples/wifi_aware/udp_server/sdkconfig.defaults \
+                 examples/wifi_aware/udp_client/sdkconfig.defaults; do
+        echo "CONFIG_EXAMPLE_SERVICE_TYPE=\"ESP-Demo-${SERVICE_SUFFIX}\"" >> "$cfg"
+      done
   script:
     - pip install idf-build-apps
     - idf-build-apps build -p examples --recursive
