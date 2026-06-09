@@ -285,9 +285,9 @@ void app_main(void)
                                                &nan_pairing_confirm_handler,
                                                NULL));
 #endif
-    ESP_LOGI(TAG, "Starting service discovery for _ESP-Demo._udp");
+    ESP_LOGI(TAG, "Starting service discovery for _%s._udp", CONFIG_EXAMPLE_SERVICE_TYPE);
     const wa_service_info_t svc_desc = {
-        .service_type = "ESP-Demo",
+        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
         .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
     };

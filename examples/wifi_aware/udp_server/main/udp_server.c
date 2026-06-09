@@ -177,15 +177,15 @@ void app_main(void)
 #endif
     ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: hostname=%s, port=%d", hostname, PORT);
 #if CONFIG_ESP_WIFI_NAN_PAIRING
-    static const wa_pairing_info_t pinfo = {
-        .vendor_name  = "Espressif",
-        .model_name   = "ESP32",
-        .pairing_name = "Nachiket",
+    static wa_pairing_info_t pinfo = {
+        .vendor_name = "Espressif",
+        .model_name = CONFIG_IDF_TARGET,
     };
+    strlcpy(pinfo.pairing_name, CONFIG_EXAMPLE_PAIRING_NAME, sizeof(pinfo.pairing_name));
 #endif
     wa_service_cfg_t svc_cfg = {
-        .instance_name = "ESP32 UDP Server",
-        .service_type = "ESP-Demo",
+        .instance_name = CONFIG_EXAMPLE_INSTANCE_NAME,
+        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
         .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
 #if CONFIG_ESP_WIFI_NAN_PAIRING

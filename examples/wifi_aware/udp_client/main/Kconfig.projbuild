@@ -1,5 +1,12 @@
 menu "Example Configuration"
 
+    config EXAMPLE_SERVICE_TYPE
+        string "Service type"
+        default "ESP-Demo"
+        help
+            Wi-Fi Aware service type to discover. Must match the service type
+            advertised by the server.
+
     config EXAMPLE_NAN_PASSPHRASE
         string "NAN datapath passphrase"
         default "password"
