@@ -9,6 +9,7 @@
 #include "wa_sd_i.h"
 #include "esp_log.h"
 #include "esp_nan.h"
+#include "apps_private/wifi_apps_private.h"
 
 /* This file is compiled only when CONFIG_ESP_WIFI_NAN_PAIRING is enabled
  * (gated in CMakeLists.txt), so no in-file feature guard is needed. */

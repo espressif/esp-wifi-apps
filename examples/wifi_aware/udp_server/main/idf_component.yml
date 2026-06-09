@@ -1,5 +1,5 @@
 dependencies:
   wifi_aware:
     version: "0.0.1"
-    path: ../../../components/wifi_aware
+    path: ../../../../components/wifi_aware
 
