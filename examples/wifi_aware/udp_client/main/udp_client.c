@@ -58,29 +58,18 @@ static void init_pairing_pin(void)
              (unsigned long)s_pairing_pin);
 }
 
-static bool pairing_bootstrap_handler(const uint8_t peer_mac[6], const wa_pairing_info_t *info)
+/* Invoked by the component once the PIN-code bootstrap with the peer completes.
+ * This replaces a separate WIFI_EVENT_NAN_BOOTSTRAP_COMPLETED handler: the
+ * pairing.cb is already fired for that purpose, so we start pairing here. */
+static esp_err_t pairing_bootstrap_handler(const uint8_t peer_mac[6], const wa_pairing_info_t *info)
 {
-    ESP_LOGI(TAG, "Pairing confirmed with " MACSTR, MAC2STR(peer_mac));
-    return true;
-}
-
-static void nan_bootstrap_completed_handler(void *arg, esp_event_base_t event_base,
-                                            int32_t event_id, void *event_data)
-{
-    wifi_event_nan_bootstrap_complete_t *evt = (wifi_event_nan_bootstrap_complete_t *)event_data;
-
-    if (evt->status != WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
-        ESP_LOGW(TAG, "Bootstrap rejected by " MACSTR " (reason=%d)",
-                 MAC2STR(evt->peer_nmi), evt->reason_code);
-        return;
-    }
-
-    ESP_LOGI(TAG, "Bootstrap complete with " MACSTR ", starting pairing", MAC2STR(evt->peer_nmi));
+    ESP_LOGI(TAG, "Bootstrap complete with " MACSTR ", starting pairing", MAC2STR(peer_mac));
     union pairing_cred_t cred = { .pincode = s_pairing_pin };
     esp_err_t err = wifi_aware_pairing_start(&cred);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start pairing: %s", esp_err_to_name(err));
     }
+    return err;
 }
 
 /* Resolve the service and start the client on a dedicated task.
@@ -113,7 +102,7 @@ static void nan_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
 {
     wifi_event_nan_pairing_complete_t *evt = (wifi_event_nan_pairing_complete_t *)event_data;
 
-    if (evt->status != WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
+    if (evt->status != WA_PAIRING_STATUS_ACCEPTED) {
         ESP_LOGW(TAG, "Pairing rejected by " MACSTR " (reason=%d)",
                  MAC2STR(evt->peer_nmi), evt->reason_code);
         return;
@@ -292,17 +281,13 @@ void app_main(void)
 #if CONFIG_ESP_WIFI_NAN_PAIRING
     init_pairing_pin();
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
-                                               WIFI_EVENT_NAN_BOOTSTRAP_COMPLETED,
-                                               &nan_bootstrap_completed_handler,
-                                               NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
                                                WIFI_EVENT_NAN_PAIRING_CONFIRM,
                                                &nan_pairing_confirm_handler,
                                                NULL));
 #endif
-    ESP_LOGI(TAG, "Starting service discovery for _ESP-Demo._udp");
+    ESP_LOGI(TAG, "Starting service discovery for _%s._udp", CONFIG_EXAMPLE_SERVICE_TYPE);
     const wa_service_info_t svc_desc = {
-        .service_type = "ESP-Demo",
+        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
         .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
     };

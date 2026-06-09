@@ -7,6 +7,10 @@ GTAGS
 GRTAGS
 GPATH
 
+# cscope / ctags
+cscope.out
+tags
+
 # emacs
 .dir-locals.el
 
@@ -62,6 +66,10 @@ __pycache__/
 
 # ESP-IDF default build directory name
 build
+
+# idf-build-apps build directories (build_<target>_<config>) and app info
+build_*/
+app_info_*.txt
 
 # lock files for examples and components
 dependencies.lock

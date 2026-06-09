@@ -10,8 +10,8 @@ Wi-Fi Aware enables service discovery over Wi-Fi Aware (NAN - Neighbor Awareness
 
 ## Examples
 
-- [udp_server](../../examples/udp_server/) - UDP server that advertises itself via Wi-Fi Aware
-- [udp_client](../../examples/udp_client/) - UDP client that discovers and connects to Wi-Fi Aware services
+- [udp_server](../../examples/wifi_aware/udp_server/) - UDP server that advertises itself via Wi-Fi Aware
+- [udp_client](../../examples/wifi_aware/udp_client/) - UDP client that discovers and connects to Wi-Fi Aware services
 - [restful_server](../../examples/restful_server/) - RESTful HTTP server with Wi-Fi Aware and optional web provisioning/dashboard UIs
 
 ## Features
@@ -47,7 +47,7 @@ Or clone this repository and add the `components` directory to your `EXTRA_COMPO
 ### Building Examples
 
 ```bash
-cd examples/udp_server
+cd examples/wifi_aware/udp_server
 idf.py set-target esp32
 idf.py build
 idf.py flash monitor

@@ -1,5 +1,25 @@
 menu "Example Configuration"
 
+    config EXAMPLE_INSTANCE_NAME
+        string "Service instance name"
+        default "ESP UDP Server"
+        help
+            Wi-Fi Aware service instance name advertised by this server.
+
+    config EXAMPLE_SERVICE_TYPE
+        string "Service type"
+        default "ESP-Demo"
+        help
+            Wi-Fi Aware service type advertised by this server. The client must
+            discover the same service type.
+
+    config EXAMPLE_PAIRING_NAME
+        string "Pairing name"
+        default "My ESP"
+        depends on ESP_WIFI_NAN_PAIRING
+        help
+            Pairing alias advertised to peers (max 15 characters).
+
     config EXAMPLE_PORT
         int "Port"
         range 0 65535

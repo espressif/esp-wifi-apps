@@ -63,30 +63,31 @@ static void init_pairing_pin(void)
     print_pairing_pin_banner();
 }
 
-static bool pairing_bootstrap_handler(const uint8_t peer_mac[6], const wa_pairing_info_t *info)
+static esp_err_t pairing_bootstrap_handler(const uint8_t peer_mac[6], const wa_pairing_info_t *info)
 {
     ESP_LOGI(TAG, "Pairing request from " MACSTR, MAC2STR(peer_mac));
 
     esp_err_t err = wifi_aware_bootstrap_response(NULL, true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to send bootstrap response: %s", esp_err_to_name(err));
-        return false;
+        return err;
     }
 
     union pairing_cred_t cred = { .pincode = s_pairing_pin };
     err = wifi_aware_pairing_start(&cred);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start pairing: %s", esp_err_to_name(err));
-        return false;
+        return err;
     }
 
-    return true;
+    return ESP_OK;
 }
 #endif
 
 static void udp_server_task(void *pvParameters)
 {
     char rx_buffer[128];
+    char tx_buffer[132];
     char addr_str[INET6_ADDRSTRLEN];
     struct sockaddr_in6 dest_addr;
 
@@ -132,7 +133,9 @@ static void udp_server_task(void *pvParameters)
             ESP_LOGI(TAG, "Received %d bytes from %s:", len, addr_str);
             ESP_LOGI(TAG, "%s", rx_buffer);
 
-            err = sendto(sock, rx_buffer, len, 0,
+            /* Reply with an "OK: " prefix so the client recognizes the ack. */
+            int tx_len = snprintf(tx_buffer, sizeof(tx_buffer), "OK: %s", rx_buffer);
+            err = sendto(sock, tx_buffer, tx_len, 0,
                          (struct sockaddr *)&source_addr, sizeof(source_addr));
             if (err < 0) {
                 ESP_LOGE(TAG, "Error occurred during sending: errno %d", errno);
@@ -174,15 +177,15 @@ void app_main(void)
 #endif
     ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: hostname=%s, port=%d", hostname, PORT);
 #if CONFIG_ESP_WIFI_NAN_PAIRING
-    static const wa_pairing_info_t pinfo = {
-        .vendor_name  = "Espressif",
-        .model_name   = "ESP32",
-        .pairing_name = "Nachiket",
+    static wa_pairing_info_t pinfo = {
+        .vendor_name = "Espressif",
+        .model_name = CONFIG_IDF_TARGET,
     };
+    strlcpy(pinfo.pairing_name, CONFIG_EXAMPLE_PAIRING_NAME, sizeof(pinfo.pairing_name));
 #endif
     wa_service_cfg_t svc_cfg = {
-        .instance_name = "ESP32 UDP Server",
-        .service_type = "ESP-Demo",
+        .instance_name = CONFIG_EXAMPLE_INSTANCE_NAME,
+        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
         .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
 #if CONFIG_ESP_WIFI_NAN_PAIRING

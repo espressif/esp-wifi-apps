@@ -176,13 +176,13 @@ typedef struct {
 
 #if WA_PAIRING_SUPPORTED
 /**
- * @brief Callback for incoming pairing bootstrapping requests
+ * @brief Callback for pairing bootstrapping (incoming request or completed bootstrap)
  *
- * @param peer_mac MAC address of the peer requesting pairing
+ * @param peer_mac MAC address of the peer
  * @param info     Pairing info advertised by the peer (NULL if unavailable)
- * @return true to accept the pairing request, false to reject
+ * @return ESP_OK to proceed with pairing, an esp_err_t error code otherwise
  */
-typedef bool (*wa_pairing_request_cb_t)(const uint8_t peer_mac[6], const wa_pairing_info_t *info);
+typedef esp_err_t (*wa_pairing_request_cb_t)(const uint8_t peer_mac[6], const wa_pairing_info_t *info);
 
 /** Callback when PIN-code bootstrap is established (same signature as wa_pairing_request_cb_t). */
 typedef wa_pairing_request_cb_t pairing_bootstrap_cb_t;
@@ -198,6 +198,19 @@ typedef struct {
 #endif /* WA_SECURE_NDP_SUPPORTED */
 
 #if WA_PAIRING_SUPPORTED
+#define NAN_PAIRING_PINCODE_MIN 000000
+#define NAN_PAIRING_PINCODE_MAX 999999
+
+union pairing_cred_t {
+    uint32_t pincode;       /**< 6-digit PIN in range of NAN_PAIRING_PINCODE_MIN to NAN_PAIRING_PINCODE_MAX */
+};
+
+typedef enum {
+    WA_PAIRING_STATUS_ACCEPTED = 0,   /**< Bootstrapping request accepted */
+    WA_PAIRING_STATUS_REJECTED = 1,   /**< Bootstrapping request rejected */
+    WA_PAIRING_STATUS_COMEBACK = 2,   /**< Comeback - responder needs more time */
+} wa_pairing_status_t;
+
 /**
  * @brief PIN-code pairing security configuration
  */

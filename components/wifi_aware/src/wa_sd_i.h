@@ -12,6 +12,7 @@
 
 #include "wifi_aware.h"
 #include "esp_nan.h"
+#include "apps_private/wifi_apps_private.h"
 #include "esp_netif_types.h"
 #include "lwip/inet.h"
 
