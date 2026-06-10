@@ -44,11 +44,14 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 
     ESP_LOGI(TAG, "Initializing Wi-Fi Aware service");
 
-    /* Create default WiFi NAN netif */
-    s_nan_netif = esp_netif_create_default_wifi_nan();
+    /* Reuse an existing NAN netif if the application already created one */
+    s_nan_netif = esp_netif_get_handle_from_ifkey("WIFI_NAN_DEF");
     if (s_nan_netif == NULL) {
-        ESP_LOGE(TAG, "Failed to create default WiFi NAN netif");
-        return ESP_FAIL;
+        s_nan_netif = esp_netif_create_default_wifi_nan();
+        if (s_nan_netif == NULL) {
+            ESP_LOGE(TAG, "Failed to create default WiFi NAN netif");
+            return ESP_FAIL;
+        }
     }
 
     /* With no external trigger, bring up NAN directly here */
