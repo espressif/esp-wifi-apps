@@ -198,9 +198,6 @@ typedef struct {
 #endif /* WA_SECURE_NDP_SUPPORTED */
 
 #if WA_PAIRING_SUPPORTED
-#define NAN_PAIRING_PINCODE_MIN 000000
-#define NAN_PAIRING_PINCODE_MAX 999999
-
 union pairing_cred_t {
     uint32_t pincode;       /**< 6-digit PIN in range of NAN_PAIRING_PINCODE_MIN to NAN_PAIRING_PINCODE_MAX */
 };

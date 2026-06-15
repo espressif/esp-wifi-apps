@@ -1429,7 +1429,7 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
 #endif
 #endif
 
-    if (security) {
+    if (security && security->mode != WA_SEC_OPEN) {
 #if WA_SECURE_NDP_SUPPORTED
         if (security->mode == WA_SEC_PWD) {
             sec_params.num_credentials = 1;
@@ -1440,7 +1440,7 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
                     sizeof(sec_params.creds[0].passphrase) - 1);
         }
 #if WA_PAIRING_SUPPORTED
-        else  if (security->mode == WA_SEC_PIN_PAIRING) {
+        else if (security->mode == WA_SEC_PIN_PAIRING) {
             sec_params.num_credentials = 1;
             /* Fill Public Key based security paramters, no passphrase needed */
             sec_params.creds[0].csid = WIFI_NAN_CSID_NCS_PK_PASN_128;
@@ -1470,10 +1470,21 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
 
             ESP_LOGI(TAG, "Pairing enabled (mode=%d): setup=1, caching=%d, method=PIN_CODE_KEYPAD + Passphrase",
                      security->mode, pairing_cfg.npk_nik_caching);
+        } else {
+            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
+            return ESP_ERR_INVALID_ARG;
+        }
+#else
+        else {
+            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
+            return ESP_ERR_INVALID_ARG;
         }
 #endif
         subscribe_cfg.security_reqd = 1;
         subscribe_cfg.security_cfg = &sec_params;
+#else
+        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
+        return ESP_ERR_NOT_SUPPORTED;
 #endif
     }
 
@@ -1683,7 +1694,7 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
 #endif
 #endif
 
-    if (security) {
+    if (security && security->mode != WA_SEC_OPEN) {
 #if WA_SECURE_NDP_SUPPORTED
         if (security->mode == WA_SEC_PWD) {
             sec_params.num_credentials = 1;
@@ -1692,17 +1703,13 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
             sec_params.creds[0].use_pmk = false;
             strncpy(sec_params.creds[0].passphrase, security->pwd.password,
                     sizeof(sec_params.creds[0].passphrase) - 1);
-            publish_cfg.security_reqd = 1;
-
-            publish_cfg.security_cfg = &sec_params;
         }
 #if WA_PAIRING_SUPPORTED
-        else  if (security->mode == WA_SEC_PIN_PAIRING) {
+        else if (security->mode == WA_SEC_PIN_PAIRING) {
             sec_params.num_credentials = 1;
             /* Fill Public Key based security paramters, no passphrase needed */
             sec_params.creds[0].csid = WIFI_NAN_CSID_NCS_PK_PASN_128;
             sec_params.creds[0].use_pmk = false;
-            publish_cfg.security_reqd = 1;
             pairing_cfg.pairing_setup = 1;
             pairing_cfg.npk_nik_caching = security->pairing.caching_enabled ? 1 : 0;
             pairing_cfg.bootstrapping_methods = WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY;
@@ -1710,8 +1717,6 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
 
             ESP_LOGI(TAG, "Pairing enabled (mode=%d): setup=1, caching=%d, method=PIN_CODE_DISPLAY",
                      security->mode, pairing_cfg.npk_nik_caching);
-
-            publish_cfg.security_cfg = &sec_params;
         } else if (security->mode == WA_SEC_BOTH_PWD_PIN_PAIRING) {
             sec_params.num_credentials = 2;
             /* Fill Shared Key based security paramters */
@@ -1723,7 +1728,6 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
             /* Fill Public Key based security paramters */
             sec_params.creds[1].csid = WIFI_NAN_CSID_NCS_PK_PASN_128;
             sec_params.creds[1].use_pmk = false;
-            publish_cfg.security_reqd = 1;
             pairing_cfg.pairing_setup = 1;
             pairing_cfg.npk_nik_caching = security->pairing.caching_enabled ? 1 : 0;
             pairing_cfg.bootstrapping_methods = WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY;
@@ -1731,10 +1735,21 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
 
             ESP_LOGI(TAG, "Pairing enabled (mode=%d): setup=1, caching=%d, method=PIN_CODE_DISPLAY + Passphrase",
                      security->mode, pairing_cfg.npk_nik_caching);
-
-            publish_cfg.security_cfg = &sec_params;
+        } else {
+            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
+            return ESP_ERR_INVALID_ARG;
+        }
+#else
+        else {
+            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
+            return ESP_ERR_INVALID_ARG;
         }
 #endif
+        publish_cfg.security_reqd = 1;
+        publish_cfg.security_cfg = &sec_params;
+#else
+        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
+        return ESP_ERR_NOT_SUPPORTED;
 #endif
     }
     /* Build DNS-SD service name with a leading underscore (e.g., "_http._tcp") */
