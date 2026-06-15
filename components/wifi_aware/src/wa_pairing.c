@@ -79,6 +79,21 @@ esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_met
         return ESP_ERR_NOT_FOUND;
     }
 
+#if WA_PAIRING_SUPPORTED
+    if (current->already_paired) {
+        ESP_LOGI(TAG, "Peer '%s' already paired — seeding PASN verify context (skip bootstrap)",
+                 device_name);
+
+        s_pending_pairing.valid = true;
+        s_pending_pairing.self_role = NAN_PAIRING_ROLE_INITIATOR;
+        s_pending_pairing.peer_svc_id = current->publish_id;
+        s_pending_pairing.own_svc_id = current->subscribe_id;
+        memcpy(s_pending_pairing.peer_nmi, current->nmi_addr, 6);
+        s_pending_pairing.selected_method = 0;
+        return ESP_OK;
+    }
+#endif
+
     /* Map wa_bootstrap_method_t to NAN bootstrap method bits */
     uint16_t selected_method;
     switch (method) {
@@ -115,14 +130,26 @@ esp_err_t wifi_aware_pairing_start(union pairing_cred_t *cred)
         return ESP_ERR_INVALID_STATE;
     }
 
+#if WA_PAIRING_SUPPORTED
+    wa_peer_record_t *peer = wa_sd_find_peer_by_nmi(s_pending_pairing.peer_nmi);
+    bool pairing_verification = (peer != NULL && peer->already_paired);
+
+    ESP_LOGI(TAG, "Starting NAN pairing as %s (pincode=%06lu, verify=%d)",
+             s_pending_pairing.self_role == NAN_PAIRING_ROLE_INITIATOR ? "INITIATOR" : "RESPONDER",
+             (unsigned long)cred->pincode, pairing_verification);
+#else
     ESP_LOGI(TAG, "Starting NAN pairing as %s (pincode=%06lu)",
              s_pending_pairing.self_role == NAN_PAIRING_ROLE_INITIATOR ? "INITIATOR" : "RESPONDER",
              (unsigned long)cred->pincode);
+#endif
 
     wifi_nan_pairing_config_t cfg = {0};
     cfg.peer_svc_id = s_pending_pairing.peer_svc_id;
     memcpy(cfg.peer_nmi, s_pending_pairing.peer_nmi, 6);
     cfg.self_role = s_pending_pairing.self_role;
+#if WA_PAIRING_SUPPORTED
+    cfg.pairing_verification = pairing_verification ? 1 : 0;
+#endif
     cfg.cred.pincode = cred->pincode;
 
     esp_err_t ret = esp_wifi_nan_pairing_start(&cfg);

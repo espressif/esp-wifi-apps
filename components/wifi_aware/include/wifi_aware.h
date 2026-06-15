@@ -153,6 +153,7 @@ typedef struct wa_matched_peer {
 #endif
     wa_security_mode_t mode;                /**< Security mode for the NAN datapath */
     wa_bootstrap_method_t selected_method;  /**< Pairing bootstrap method negotiated with this peer (WA_BOOTSTRAP_NONE if pairing is disabled or no compatible method) */
+    bool already_paired;                    /**< true when peer NIRA was verified (skip bootstrap, use PASN verify) */
     struct wa_matched_peer *next;           /**< Next node in list (NULL at tail) */
 } wa_matched_peer_t;
 
@@ -255,6 +256,9 @@ esp_err_t wifi_aware_deinit(void);
  * @brief Send a pairing bootstrap request to a discovered peer
  *
  * Initiates the bootstrap exchange only; pairing itself is not started here.
+ * If the peer was matched with already_paired set (NIRA verified), bootstrap
+ * is skipped and pairing context is seeded so the caller can invoke
+ * wifi_aware_pairing_start() for PASN verification instead.
  *
  * @param device_name Identifier from discovery — either the peer's instance name
  *                    or its pairingName TXT entry (resolved internally)

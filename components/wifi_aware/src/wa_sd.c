@@ -435,9 +435,16 @@ static void parse_pairing_info_from_txt(wa_pairing_info_t *info,
 }
 #endif /* WA_PAIRING_SUPPORTED */
 
+#if WA_PAIRING_SUPPORTED
+static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uint16_t ssi_len,
+                                         uint8_t publish_id, uint8_t subscribe_id, bool ndpe_support,
+                                         wa_bootstrap_method_t selected_method, wa_security_mode_t mode,
+                                         bool already_paired)
+#else
 static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uint16_t ssi_len,
                                          uint8_t publish_id, uint8_t subscribe_id, bool ndpe_support,
                                          wa_bootstrap_method_t selected_method, wa_security_mode_t mode)
+#endif
 {
     if (ssi == NULL || ssi_len == 0) {
         ESP_LOGE(TAG, "Invalid SSI data");
@@ -511,16 +518,27 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
     record->srv_received = false;
     record->selected_method = selected_method;
     record->mode = mode;
+#if WA_PAIRING_SUPPORTED
+    record->already_paired = already_paired;
+#endif
     memcpy(record->nmi_addr, nmi, 6);
 
     /* Add to the head of the linked list */
     record->next = s_ptr_records_head;
     s_ptr_records_head = record;
 
+#if WA_PAIRING_SUPPORTED
+    ESP_LOGI(TAG, "Added PTR record: service=%s, instance=%s, publish_id=%u, subscribe_id=%u, ndpe=%d, already_paired=%d",
+             record->service_name ? record->service_name : "NULL",
+             record->instance_name ? record->instance_name : "NULL",
+             record->publish_id, record->subscribe_id, record->ndpe_support,
+             record->already_paired);
+#else
     ESP_LOGI(TAG, "Added PTR record: service=%s, instance=%s, publish_id=%u, subscribe_id=%u, ndpe=%d",
              record->service_name ? record->service_name : "NULL",
              record->instance_name ? record->instance_name : "NULL",
              record->publish_id, record->subscribe_id, record->ndpe_support);
+#endif
 
     return ESP_OK;
 }
@@ -764,18 +782,30 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
              evt->pairing_setup, evt->bootstrapping_methods, method);
 #endif
 
+#if WA_PAIRING_SUPPORTED
+    ESP_LOGI(TAG, "NAN Service Match: Peer "MACSTR" [Subscribe ID: %d, Publish ID: %d], Datapath %d, NDPE %d, already_paired=%u, selected=%d",
+             MAC2STR(evt->pub_if_mac), evt->subscribe_id, evt->publish_id, evt->datapath_reqd,
+             ndpe_support, evt->already_paired, method);
+#else
     ESP_LOGI(TAG, "NAN Service Match: Peer "MACSTR" [Subscribe ID: %d, Publish ID: %d], Datapath %d, NDPE %d, selected=%d",
              MAC2STR(evt->pub_if_mac), evt->subscribe_id, evt->publish_id, evt->datapath_reqd,
              ndpe_support, method);
+#endif
 
     if (evt->ssi_len > 0) {
         ESP_LOGI(TAG, "Service Specific Info:");
         ESP_LOG_BUFFER_HEXDUMP(TAG, evt->ssi, evt->ssi_len, ESP_LOG_INFO);
 
         /* Parse and store the PTR record information */
+#if WA_PAIRING_SUPPORTED
+        esp_err_t ret = parse_ssi_for_ptr_query(evt->pub_if_mac, evt->ssi, evt->ssi_len,
+                                                 evt->publish_id, evt->subscribe_id, ndpe_support,
+                                                 method, mode, evt->already_paired);
+#else
         esp_err_t ret = parse_ssi_for_ptr_query(evt->pub_if_mac, evt->ssi, evt->ssi_len,
                                                  evt->publish_id, evt->subscribe_id, ndpe_support,
                                                  method, mode);
+#endif
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to parse SSI for PTR query: %s", esp_err_to_name(ret));
             return;
@@ -1576,6 +1606,24 @@ wa_peer_record_t *wa_sd_find_peer_by_name(const char *name)
     }
     return NULL;
 }
+
+#if WA_PAIRING_SUPPORTED
+wa_peer_record_t *wa_sd_find_peer_by_nmi(const uint8_t peer_nmi[ETH_ALEN])
+{
+    if (peer_nmi == NULL) {
+        return NULL;
+    }
+
+    wa_peer_record_t *current = s_ptr_records_head;
+    while (current != NULL) {
+        if (!memcmp(current->nmi_addr, peer_nmi, ETH_ALEN)) {
+            return current;
+        }
+        current = current->next;
+    }
+    return NULL;
+}
+#endif
 
 esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *addr, uint16_t *port)
 {

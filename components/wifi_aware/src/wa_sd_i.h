@@ -81,6 +81,7 @@ typedef struct wa_peer_record {
 #endif
     wa_security_mode_t mode;                /* Peer's security mode */
     wa_bootstrap_method_t selected_method;  /* Pairing bootstrap method to use with this peer */
+    bool already_paired;                    /* NIRA verified — skip bootstrap, use PASN verify */
     struct wa_peer_record *next;
 
     /* Internal-only fields */
@@ -98,3 +99,6 @@ typedef struct wa_peer_record {
 
 /* Find a peer record by instance name (used by wa_pairing.c) */
 wa_peer_record_t *wa_sd_find_peer_by_name(const char *instance_name);
+
+/* Find a peer record by NMI (used by wa_pairing.c) */
+wa_peer_record_t *wa_sd_find_peer_by_nmi(const uint8_t peer_nmi[ETH_ALEN]);
