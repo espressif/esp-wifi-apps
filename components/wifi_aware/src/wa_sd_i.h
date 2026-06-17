@@ -68,21 +68,20 @@ wa_bootstrap_method_t wa_select_bootstrap_method(wa_security_mode_t mode,
 /**
  * @brief Internal peer record (full NAN/discovery state)
  *
- * Layout: the first four fields match wa_matched_peer_t so that
+ * Layout: the leading public fields match wa_matched_peer_t so that
  * (wa_matched_peer_t *)wa_peer_record_ptr is valid for the discovery callback.
  */
 typedef struct wa_peer_record {
     /* Public-facing fields — MUST match the layout of wa_matched_peer_t exactly */
     char *instance_name;
-#if WA_PAIRING_SUPPORTED
-    wa_pairing_info_t pairing_info;         /* Vendor / model / pairing names */
-#endif
     wa_security_mode_t mode;                /* Peer's security mode */
     wa_bootstrap_method_t selected_method;  /* Pairing bootstrap method to use with this peer */
 #if WA_PAIRING_SUPPORTED
+    wa_pairing_info_t pairing_info;         /* Vendor / model / pairing names */
     bool already_paired;                    /* NIRA verified - skip bootstrap, use PASN verify */
 #endif
-    struct wa_peer_record *next;
+    struct wa_peer_record *next;            /* Next (older) node in list */
+    struct wa_peer_record *prev;            /* Previous (newer) node in list */
 
     /* Internal-only fields */
     char *service_name;           /* Service name (e.g., "_http._tcp") */

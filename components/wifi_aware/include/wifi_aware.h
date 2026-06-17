@@ -178,33 +178,40 @@ typedef enum {
  */
 typedef struct wa_matched_peer {
     char *instance_name;                    /**< Instance name (e.g., "My Printer") */
-#if WA_PAIRING_SUPPORTED
-    wa_pairing_info_t pairing_info;         /**< Vendor / model / pairing names advertised by the peer (empty strings if not advertised) */
-#endif
     wa_security_mode_t mode;                /**< Security mode for the NAN datapath */
     wa_bootstrap_method_t selected_method;  /**< Pairing bootstrap method negotiated with this peer (WA_BOOTSTRAP_NONE if pairing is disabled or no compatible method) */
 #if WA_PAIRING_SUPPORTED
+    wa_pairing_info_t pairing_info;         /**< Vendor / model / pairing names advertised by the peer (empty strings if not advertised) */
     bool already_paired;                    /**< true when peer NIRA was verified (skip bootstrap, use PASN verify) */
 #endif
-    struct wa_matched_peer *next;           /**< Next node in list (NULL at tail) */
+    struct wa_matched_peer *next;           /**< Next (older) node in list (NULL at tail) */
+    struct wa_matched_peer *prev;           /**< Previous (newer) node in list (NULL at head) */
 } wa_matched_peer_t;
 
 /**
- * @brief Callback invoked when service discovery completes
+ * @brief Callback invoked when a peer is discovered (live mode)
  *
- * @param records Linked list of discovered peers (wa_matched_peer_t). Do not free; list is valid only for the duration of the callback.
+ * Called once per service match, as soon as the peer is discovered, with the
+ * most recently matched peer — the head of the discovered-peers list. Traverse
+ * ->next to reach earlier peers. Do not free the records; the list stays valid
+ * until the discovery is stopped (wifi_aware_stop_discovery / wifi_aware_deinit).
+ *
+ * Runs in the Wi-Fi event-loop task: do not block or call blocking wifi_aware_*
+ * APIs (e.g. wifi_aware_request_connection()) here; defer that work to your own task.
+ *
+ * @param peer Most recently matched peer (wa_matched_peer_t, list head).
  */
-typedef void (*wa_discovery_callback_t)(wa_matched_peer_t *records);
+typedef void (*wa_discovery_callback_t)(wa_matched_peer_t *peer);
 
 /**
  * @brief Service discovery match configuration
  */
 typedef struct {
-    uint32_t timeout;                  /**< Discovery window in seconds */
-    wa_discovery_callback_t callback;  /**< Callback invoked with the discovered peer list */
-    bool stop_on_first_match;          /**< If true, end discovery as soon as the first peer matches:
-                                            the timer is cancelled and the callback is invoked with
-                                            that first peer instead of waiting for the full timeout */
+    uint32_t timeout;                  /**< Discovery window in seconds. 0 means no timeout:
+                                            discovery runs until wifi_aware_stop_discovery() */
+    wa_discovery_callback_t callback;  /**< Callback invoked live for each newly matched peer */
+    bool stop_on_first_match;          /**< If true, the callback is invoked only for the first
+                                            matched peer; subsequent matches are ignored */
 } wa_match_cfg_t;
 
 #if WA_PAIRING_SUPPORTED
@@ -349,10 +356,10 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
 /**
  * @brief Stop an active service discovery
  *
- * Resolves the subscribe instance from the descriptor and stops it: the
- * discovery timer is cancelled, any datapaths established for this service are
- * torn down, discovered peer records are freed, and the NAN subscribe service
- * is cancelled.
+ * Resolves the subscribe instance from the descriptor and stops it: any
+ * datapaths established for this service are torn down, the discovered peer
+ * records are freed (the linked list is cleared), and the NAN subscribe
+ * service is cancelled.
  *
  * @param desc Service descriptor used to start discovery (service_type, proto)
  * @return ESP_OK on success, ESP_ERR_NOT_FOUND if no matching discovery is active
