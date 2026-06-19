@@ -46,6 +46,11 @@ static char s_discovered_instance[64] = {0};
 /* Bootstrap method negotiated from the peer's svc_match advertisement */
 static wa_bootstrap_method_t s_selected_method = WA_BOOTSTRAP_NONE;
 
+#if CONFIG_ESP_WIFI_NAN_PAIRING
+/* true when discovery reports peer is already paired (NIRA verified) */
+static bool s_already_paired = false;
+#endif
+
 static void udp_client_task(void *pvParameters);
 
 #if CONFIG_ESP_WIFI_NAN_PAIRING
@@ -58,18 +63,61 @@ static void init_pairing_pin(void)
              (unsigned long)s_pairing_pin);
 }
 
-/* Invoked by the component once the PIN-code bootstrap with the peer completes.
- * This replaces a separate WIFI_EVENT_NAN_BOOTSTRAP_COMPLETED handler: the
- * pairing.cb is already fired for that purpose, so we start pairing here. */
-static esp_err_t pairing_bootstrap_handler(const uint8_t peer_mac[6], const wa_pairing_info_t *info)
+static void nan_bootstrap_completed_event_handler(void *arg, esp_event_base_t event_base,
+                                                  int32_t event_id, void *event_data)
 {
-    ESP_LOGI(TAG, "Bootstrap complete with " MACSTR ", starting pairing", MAC2STR(peer_mac));
+    wa_event_bootstrap_complete_t *evt = (wa_event_bootstrap_complete_t *)event_data;
+    ESP_LOGI(TAG, "Bootstrap complete: peer=" MACSTR " status=%d method=0x%x reason=%d",
+             MAC2STR(evt->peer_nmi), evt->status, evt->bootstrap_method, evt->reason_code);
+
+    if (evt->status != WA_PAIRING_STATUS_ACCEPTED) {
+        ESP_LOGW(TAG, "Bootstrap rejected by " MACSTR, MAC2STR(evt->peer_nmi));
+        return;
+    }
+
+    ESP_LOGI(TAG, "Starting pairing with " MACSTR, MAC2STR(evt->peer_nmi));
     union pairing_cred_t cred = { .pincode = s_pairing_pin };
     esp_err_t err = wifi_aware_pairing_start(&cred);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start pairing: %s", esp_err_to_name(err));
     }
-    return err;
+}
+
+static esp_err_t start_pairing_with_peer(void)
+{
+#if CONFIG_ESP_WIFI_NAN_PAIRING
+    /* NIRA verified on rematch (e.g. after re-subscribe with NVS cached credentials).
+     * Skip bootstrap exchange; seed PASN verify context and pair directly. */
+    if (s_already_paired) {
+        ESP_LOGI(TAG, "Peer already paired; skipping bootstrap and starting PASN verify");
+        esp_err_t ret = wifi_aware_bootstrap_request(s_discovered_instance, WA_BOOTSTRAP_PINCODE);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to seed PASN verify context: %s", esp_err_to_name(ret));
+            return ret;
+        }
+        union pairing_cred_t cred = { .pincode = s_pairing_pin };
+        ret = wifi_aware_pairing_start(&cred);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to start PASN verify pairing: %s", esp_err_to_name(ret));
+        }
+        return ret;
+    }
+#endif
+
+    if (s_selected_method == WA_BOOTSTRAP_NONE) {
+        ESP_LOGE(TAG, "Peer did not advertise a compatible pairing bootstrap method");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    ESP_LOGI(TAG, "Initiating pairing bootstrapping with %s (method=%d)",
+             s_discovered_instance, s_selected_method);
+    esp_err_t ret = wifi_aware_bootstrap_request(s_discovered_instance, s_selected_method);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "Pairing bootstrap request sent");
+    } else {
+        ESP_LOGE(TAG, "Failed to request pairing: %s", esp_err_to_name(ret));
+    }
+    return ret;
 }
 
 /* Resolve the service and start the client on a dedicated task.
@@ -168,6 +216,9 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
 
         /* Latch the bootstrap method negotiated for the first peer */
         s_selected_method = records->selected_method;
+#if CONFIG_ESP_WIFI_NAN_PAIRING
+        s_already_paired = records->already_paired;
+#endif
     }
 
     /* Signal completion to main task */
@@ -254,6 +305,7 @@ static void udp_client_task(void *pvParameters)
             close(sock);
         }
     }
+
     vTaskDelete(NULL);
 }
 
@@ -280,6 +332,10 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_aware_init(&wa_cfg));
 #if CONFIG_ESP_WIFI_NAN_PAIRING
     init_pairing_pin();
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
+                                               WA_EVENT_BOOTSTRAP_COMPLETED,
+                                               &nan_bootstrap_completed_event_handler,
+                                               NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
                                                WIFI_EVENT_NAN_PAIRING_CONFIRM,
                                                &nan_pairing_confirm_handler,
@@ -302,7 +358,6 @@ void app_main(void)
         .mode = WA_SEC_PIN_PAIRING,
         .pairing = {
             .caching_enabled = true,
-            .cb = pairing_bootstrap_handler,
         },
 #else
         .mode = WA_SEC_PWD,
@@ -316,26 +371,14 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_aware_service_discover(&svc_desc, NULL, &match));
 #endif
 
-    /* Wait for discovery to complete */
     ESP_LOGI(TAG, "Waiting for service discovery to complete...");
     if (xSemaphoreTake(s_discovery_done_sem, portMAX_DELAY) == pdTRUE) {
-        /* Discovery completed, now resolve and connect */
         if (s_discovered_instance[0] != '\0') {
-            ESP_LOGI(TAG, "Resolving service: %s", s_discovered_instance);
 #if CONFIG_ESP_WIFI_NAN_PAIRING
-            if (s_selected_method == WA_BOOTSTRAP_NONE) {
-                ESP_LOGE(TAG, "Peer did not advertise a compatible pairing bootstrap method");
-                return;
-            }
-            ESP_LOGI(TAG, "Initiating pairing bootstrapping with %s (method=%d)",
-                     s_discovered_instance, s_selected_method);
-            esp_err_t ret = wifi_aware_bootstrap_request(s_discovered_instance, s_selected_method);
-            if (ret == ESP_OK) {
-                ESP_LOGI(TAG, "Pairing request sent successfully");
-            } else {
-                ESP_LOGE(TAG, "Failed to request pairing: %s", esp_err_to_name(ret));
-            }
+            ESP_LOGI(TAG, "Matched service: %s", s_discovered_instance);
+            start_pairing_with_peer();
 #else
+            ESP_LOGI(TAG, "Resolving service: %s", s_discovered_instance);
             ip6_addr_t ip6addr;
             esp_err_t ret = wifi_aware_request_connection(s_discovered_instance, &ip6addr, &s_dest_port);
             if (ret == ESP_OK) {
@@ -354,4 +397,3 @@ void app_main(void)
         }
     }
 }
-

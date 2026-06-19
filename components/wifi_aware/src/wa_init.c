@@ -18,6 +18,10 @@ static const char *TAG = "wifi_aware";
 const char *s_config_hostname = NULL;
 esp_netif_t *s_nan_netif = NULL;
 
+#if WA_PAIRING_SUPPORTED
+wa_pending_pairing_t s_pending_pairing;
+#endif
+
 esp_err_t wifi_aware_init(const wa_init_config_t *config)
 {
     wa_trigger_t trigger = WA_TRIGGER_NONE;
@@ -63,6 +67,9 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #else
         {
             wifi_nan_sync_config_t nan_cfg = WIFI_NAN_SYNC_CONFIG_DEFAULT();
+#if WA_PAIRING_SUPPORTED
+            nan_cfg.use_nvs_for_caching = (config != NULL) ? config->use_nvs_for_caching : false;
+#endif
             ret = esp_wifi_nan_sync_start(&nan_cfg);
         }
 #if 0 /* USD (Unsynchronised Service Discovery) path — disabled for now */
@@ -83,6 +90,10 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
     /* Register event handlers (implemented in wa_sd.c) */
     wa_sd_register_nan_handlers();
 
+#if WA_PAIRING_SUPPORTED
+    wa_pairing_register_nan_callbacks();
+#endif
+
     ESP_LOGI(TAG, "Wi-Fi Aware service initialized successfully");
 
     return ESP_OK;
@@ -91,6 +102,10 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 esp_err_t wifi_aware_deinit(void)
 {
     ESP_LOGI(TAG, "Deinitializing Wi-Fi Aware service");
+
+#if WA_PAIRING_SUPPORTED
+    wa_pairing_unregister_nan_callbacks();
+#endif
 
     /* Unregister event handlers and free discovery resources (in wa_sd.c) */
     wa_sd_unregister_nan_handlers();

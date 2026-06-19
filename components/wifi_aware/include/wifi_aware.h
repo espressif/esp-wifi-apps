@@ -23,6 +23,7 @@ extern "C" {
 #include <stddef.h>
 #include "esp_err.h"
 #include "esp_idf_version.h"
+#include "esp_event.h"
 #include "esp_nan.h"
 #include "esp_netif_types.h"
 #include "lwip/inet.h"
@@ -70,6 +71,7 @@ typedef enum {
 typedef struct {
     wa_trigger_t trigger;   /**< External trigger source (currently WA_TRIGGER_NONE only) */
     char *hostname;         /**< Device hostname (SRV target). Must be unique per device. Required for advertising. */
+    bool use_nvs_for_caching; /**< Persist peer NIK/NPK to NVS across reboots (wifi_nan_sync_config_t) */
 } wa_init_config_t;
 
 #if WA_PAIRING_SUPPORTED
@@ -83,6 +85,34 @@ typedef struct {
     char model_name[16];    /**< Model identifier (max 15 chars) */
     char pairing_name[16];  /**< Pairing-specific alias used to refer to the peer (max 15 chars) */
 } wa_pairing_info_t;
+
+/** @brief Wi-Fi Aware component event base (bootstrap pairing lifecycle). */
+ESP_EVENT_DECLARE_BASE(WA_EVENT);
+
+typedef enum {
+    WA_EVENT_BOOTSTRAP_INDICATION,   /**< NAN pairing bootstrap request from a peer */
+    WA_EVENT_BOOTSTRAP_COMPLETED,    /**< NAN pairing bootstrap completed */
+} wa_event_id_t;
+
+typedef struct {
+    uint8_t peer_svc_id;        /**< Peer's service instance id */
+    uint8_t own_svc_id;         /**< Own service instance id */
+    uint8_t peer_nmi[6];        /**< Peer's NAN Management Interface MAC */
+    uint16_t selected_method;   /**< Bootstrapping method selected by initiator (one WIFI_NAN_BOOTSTRAP_* bit) */
+} wa_event_bootstrap_indication_t;
+
+/**
+ * @brief Argument for WA_EVENT_BOOTSTRAP_COMPLETED
+ */
+typedef struct {
+    uint8_t status;
+    uint8_t reason_code;
+    uint8_t peer_nmi[6];
+    uint16_t bootstrap_method;
+    wa_pairing_info_t pairing_info;
+    uint16_t ssi_len;
+    uint8_t ssi[];
+} wa_event_bootstrap_complete_t;
 #endif /* WA_PAIRING_SUPPORTED */
 
 /**
@@ -153,7 +183,9 @@ typedef struct wa_matched_peer {
 #endif
     wa_security_mode_t mode;                /**< Security mode for the NAN datapath */
     wa_bootstrap_method_t selected_method;  /**< Pairing bootstrap method negotiated with this peer (WA_BOOTSTRAP_NONE if pairing is disabled or no compatible method) */
+#if WA_PAIRING_SUPPORTED
     bool already_paired;                    /**< true when peer NIRA was verified (skip bootstrap, use PASN verify) */
+#endif
     struct wa_matched_peer *next;           /**< Next node in list (NULL at tail) */
 } wa_matched_peer_t;
 
@@ -177,17 +209,13 @@ typedef struct {
 
 #if WA_PAIRING_SUPPORTED
 /**
- * @brief Callback for pairing bootstrapping (incoming request or completed bootstrap)
- *
- * @param peer_mac MAC address of the peer
- * @param info     Pairing info advertised by the peer (NULL if unavailable)
- * @return ESP_OK to proceed with pairing, an esp_err_t error code otherwise
+ * @brief Local role in a NAN pairing exchange
  */
-typedef esp_err_t (*wa_pairing_request_cb_t)(const uint8_t peer_mac[6], const wa_pairing_info_t *info);
-
-/** Callback when PIN-code bootstrap is established (same signature as wa_pairing_request_cb_t). */
-typedef wa_pairing_request_cb_t pairing_bootstrap_cb_t;
-#endif /* WA_PAIRING_SUPPORTED */
+typedef enum {
+    WA_PAIRING_ROLE_INITIATOR = 0,
+    WA_PAIRING_ROLE_RESPONDER = 1,
+} wa_pairing_role_t;
+#endif
 
 #if WA_SECURE_NDP_SUPPORTED
 /**
@@ -214,10 +242,6 @@ typedef enum {
  */
 typedef struct {
     bool caching_enabled;           /**< Cache pairing keys for faster reconnection */
-    pairing_bootstrap_cb_t cb;      /**< Callback invoked WiFi context when PIN Code method is established.
-                                         Service Advertiser needs to generate a 6 digit PIN (and optionally
-                                         display it). Service Discoverer needs to obtain it Out-of-Band.
-                                         Both need to set it using wifi_aware_set_credential */
 } wa_pin_pairing_cfg_t;
 #endif /* WA_PAIRING_SUPPORTED */
 
@@ -271,8 +295,8 @@ esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_met
  * @brief Respond to an incoming pairing bootstrap request
  *
  * Sends only the bootstrap response (accept/reject) to the peer identified by
- * the matched instance name. Must be called from the pairing request callback
- * context or after a bootstrap indication is delivered to the application.
+ * the matched instance name. Call after WA_EVENT_BOOTSTRAP_INDICATION;
+ * the pending bootstrap context is populated automatically by wifi_aware_init().
  *
  * @param instance_name Instance name of the peer that issued the bootstrap request
  * @param accept true to accept the bootstrap request, false to reject
@@ -281,14 +305,25 @@ esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_met
 esp_err_t wifi_aware_bootstrap_response(const char *instance_name, bool accept);
 
 /**
- * @brief Start the NAN pairing exchange with the most recently bootstrapped peer
+ * @brief Set pairing credentials and initialize PASN responder state
  *
- * Call after a successful bootstrap exchange:
- *   - Responder: from the BOOTSTRAP_INDICATION handler (after sending the
- *     bootstrap response).
- *   - Initiator: from the BOOTSTRAP_COMPLETED handler.
- * The peer identity and local role are resolved from the cached bootstrap
- * context; the caller only supplies the shared credential (e.g. PIN).
+ * Publisher (responder) only. Call from the BOOTSTRAP_INDICATION handler
+ * after wifi_aware_bootstrap_response(). Initializes the PASN responder with
+ * the supplied credential (e.g. PIN).
+ *
+ * @param cred Pairing credential (e.g. PIN in range
+ *             NAN_PAIRING_PINCODE_MIN..NAN_PAIRING_PINCODE_MAX).
+ * @return ESP_OK on success
+ */
+esp_err_t wifi_aware_set_credentials(union pairing_cred_t *cred);
+
+/**
+ * @brief Start the NAN pairing exchange as bootstrap initiator (subscriber)
+ *
+ * Call after a successful bootstrap exchange from the WA_EVENT_BOOTSTRAP_COMPLETED
+ * handler, or after wifi_aware_bootstrap_request() when the peer was already
+ * paired (PASN verify). The peer identity is taken from the cached bootstrap
+ * context; the caller supplies the shared credential (e.g. PIN).
  *
  * @param cred Pairing credential to use for this exchange (e.g. PIN in range
  *             NAN_PAIRING_PINCODE_MIN..NAN_PAIRING_PINCODE_MAX).

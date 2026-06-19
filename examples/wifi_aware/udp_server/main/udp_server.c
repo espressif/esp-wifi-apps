@@ -63,24 +63,29 @@ static void init_pairing_pin(void)
     print_pairing_pin_banner();
 }
 
-static esp_err_t pairing_bootstrap_handler(const uint8_t peer_mac[6], const wa_pairing_info_t *info)
+static void nan_bootstrap_indication_event_handler(void *arg, esp_event_base_t event_base,
+                                                   int32_t event_id, void *event_data)
 {
-    ESP_LOGI(TAG, "Pairing request from " MACSTR, MAC2STR(peer_mac));
+    wa_event_bootstrap_indication_t *evt = (wa_event_bootstrap_indication_t *)event_data;
+    ESP_LOGI(TAG, "Pairing request from " MACSTR " method=0x%x pub_id=%d",
+             MAC2STR(evt->peer_nmi), evt->selected_method, evt->own_svc_id);
+
+    if (!(evt->selected_method & WIFI_NAN_BOOTSTRAP_PIN_CODE_KEYPAD)) {
+        ESP_LOGW(TAG, "Unsupported bootstrap method: 0x%x", evt->selected_method);
+        return;
+    }
 
     esp_err_t err = wifi_aware_bootstrap_response(NULL, true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to send bootstrap response: %s", esp_err_to_name(err));
-        return err;
+        return;
     }
 
     union pairing_cred_t cred = { .pincode = s_pairing_pin };
-    err = wifi_aware_pairing_start(&cred);
+    err = wifi_aware_set_credentials(&cred);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to start pairing: %s", esp_err_to_name(err));
-        return err;
+        ESP_LOGE(TAG, "Failed to set pairing credentials: %s", esp_err_to_name(err));
     }
-
-    return ESP_OK;
 }
 #endif
 
@@ -174,6 +179,10 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_aware_init(&wa_cfg));
 #if CONFIG_ESP_WIFI_NAN_PAIRING
     init_pairing_pin();
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
+                                               WA_EVENT_BOOTSTRAP_INDICATION,
+                                               &nan_bootstrap_indication_event_handler,
+                                               NULL));
 #endif
     ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: hostname=%s, port=%d", hostname, PORT);
 #if CONFIG_ESP_WIFI_NAN_PAIRING
@@ -199,7 +208,6 @@ void app_main(void)
         .mode = WA_SEC_PIN_PAIRING,
         .pairing = {
             .caching_enabled = true,
-            .cb = pairing_bootstrap_handler,
         },
 #else
         .mode = WA_SEC_PWD,
