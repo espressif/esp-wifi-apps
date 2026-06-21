@@ -717,7 +717,8 @@ static esp_err_t get_ssi_for_srv_record(const char *hostname, uint16_t port,
     /* Allocate buffer for SSI */
     uint16_t ssi_len = sizeof(wifi_nan_wfa_ssi_t)
                        + strlen(hostname) + 3 //hostname sub-attr
-                       + 2 + 3; //Transport Port sub-attr
+                       + 2 + 3  //Transport Port sub-attr
+                       + 1 + 3; //Transport Protocol sub-attr
     uint8_t *ssi = calloc(1, ssi_len);
     if (ssi == NULL) {
         ESP_LOGE(TAG, "Failed to allocate SSI buffer");
@@ -731,9 +732,14 @@ static esp_err_t get_ssi_for_srv_record(const char *hostname, uint16_t port,
     /* Add Transport Port sub-attribute */
     ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_TRANSPORT_PORT,
                               &port, sizeof(port));
+    uint8_t val = 0x11; //UDP
+    ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_TRANSPORT_PROTOCOL,
+                               &val, 1);
 
     /* Add Instance Name (hostname) sub-attribute */
-    ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_INSTANCE_NAME,
+    //ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_INSTANCE_NAME,
+    //                           hostname, strlen(hostname));
+    ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_SERVICE_NAME,
                                hostname, strlen(hostname));
 
     *ssi_out = ssi;
@@ -996,7 +1002,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
         /* Create and send SRV record */
         uint8_t *srv_ssi = NULL;
         uint16_t srv_ssi_len = 0;
-        esp_err_t ret = get_ssi_for_srv_record(pub_info->hostname, pub_info->port, &srv_ssi, &srv_ssi_len);
+        esp_err_t ret = get_ssi_for_srv_record(pub_info->service_name, pub_info->port, &srv_ssi, &srv_ssi_len);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SRV record SSI");
             return;
@@ -1099,12 +1105,11 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
             ESP_LOGE(TAG, "No published service info for publish_id=%u", evt->publish_id);
             return;
         }
-        const char *hostname = pub_info->hostname;
         uint16_t port = pub_info->port;
 
         uint8_t *ssi = NULL;
         uint16_t ssi_len = 0;
-        ret = get_ssi_for_srv_record(hostname, port, &ssi, &ssi_len);
+        ret = get_ssi_for_srv_record(pub_info->service_name, port, &ssi, &ssi_len);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SSI for SRV record");
             return;
@@ -1121,7 +1126,7 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
             ESP_LOGE(TAG, "Failed to respond to NDP request: %s", esp_err_to_name(ret));
         } else {
             ESP_LOGI(TAG, "Accepted NDP from ESP peer "MACSTR" with SRV record (host=%s, port=%u)",
-                     MAC2STR(evt->peer_nmi), hostname, port);
+                     MAC2STR(evt->peer_nmi), pub_info->service_name, port);
         }
         return;
     }
