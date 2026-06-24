@@ -1448,11 +1448,12 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
      * These types only exist in IDF builds with secure NDP / pairing enabled. */
 #if WA_SECURE_NDP_SUPPORTED
     wifi_nan_discovery_security_params_t sec_params = {0};
-    /* Advertise group-addressed data protection (GTK) for secured NDP so a peer
-     * that requires it (e.g. iOS) can negotiate a GTK. Actual GTK exchange is
-     * gated on the peer also advertising support. IGTK/BIGTK (group_mgmt_prot)
-     * are handled separately. */
+    /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
+     * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
+     * Actual key exchange is gated on the peer also advertising support in its
+     * CSIA. */
     sec_params.group_data_prot = 1;
+    sec_params.group_mgmt_prot = 1;
 #if WA_PAIRING_SUPPORTED
     wifi_nan_pairing_cfg_t pairing_cfg = {0};
 #endif
@@ -1746,11 +1747,12 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
      * These types only exist in IDF builds with secure NDP / pairing enabled. */
 #if WA_SECURE_NDP_SUPPORTED
     wifi_nan_discovery_security_params_t sec_params = {0};
-    /* Advertise group-addressed data protection (GTK) for secured NDP so a peer
-     * that requires it (e.g. iOS) can negotiate a GTK. Actual GTK exchange is
-     * gated on the peer also advertising support. IGTK/BIGTK (group_mgmt_prot)
-     * are handled separately. */
+    /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
+     * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
+     * Actual key exchange is gated on the peer also advertising support in its
+     * CSIA. */
     sec_params.group_data_prot = 1;
+    sec_params.group_mgmt_prot = 1;
 #if WA_PAIRING_SUPPORTED
     wifi_nan_pairing_cfg_t pairing_cfg = {0};
 #endif
