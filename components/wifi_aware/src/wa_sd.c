@@ -855,11 +855,16 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
             return;
         }
 
-        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->stop_on_first_match &&
-            ctx->timer != NULL && ctx->first_matched_record == NULL) {
-            ctx->first_matched_record = s_ptr_records_head;
-            ESP_LOGI(TAG, "stop_on_first_match: already-paired peer matched, ending discovery early");
-            xTimerChangePeriod(ctx->timer, 1, 0);
+        /*
+         * Live discovery: deliver the already-paired peer to the callback now,
+         * the same way the SSI path does. The record was just added/updated by
+         * wa_sd_add_paired_rematch_peer(), so resolve it by MAC to pass it on.
+         */
+        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->callback != NULL) {
+            wa_peer_record_t *paired_record = find_ptr_record_by_mac(evt->pub_if_mac);
+            ESP_LOGI(TAG, "stop_on_first_match: already-paired peer matched, delivering to callback");
+            ctx->first_match_delivered = true;
+            ctx->callback((wa_matched_peer_t *)paired_record);
         }
     }
 #endif
