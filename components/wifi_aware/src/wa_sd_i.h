@@ -34,11 +34,9 @@ void wa_sd_unregister_nan_handlers(void);
 void wa_sd_cleanup_resources(void);
 
 #if WA_PAIRING_SUPPORTED
-/* Cached bootstrap context (set in wa_sd.c, consumed in wa_pairing.c).
- * Populated for both peers:
- *   - Responder: in BOOTSTRAP_INDICATION (self_role = RESPONDER)
- *   - Initiator: in BOOTSTRAP_COMPLETED on success (self_role = INITIATOR)
- */
+void wa_pairing_register_nan_callbacks(void);
+void wa_pairing_unregister_nan_callbacks(void);
+
 typedef struct {
     bool valid;
     enum nan_pairing_role self_role;
@@ -81,6 +79,9 @@ typedef struct wa_peer_record {
 #endif
     wa_security_mode_t mode;                /* Peer's security mode */
     wa_bootstrap_method_t selected_method;  /* Pairing bootstrap method to use with this peer */
+#if WA_PAIRING_SUPPORTED
+    bool already_paired;                    /* NIRA verified - skip bootstrap, use PASN verify */
+#endif
     struct wa_peer_record *next;
 
     /* Internal-only fields */
@@ -95,6 +96,11 @@ typedef struct wa_peer_record {
     bool ndpe_support;
     bool srv_received;
 } wa_peer_record_t;
+
+#if WA_PAIRING_SUPPORTED
+/* Find a peer record by NMI (used by wa_pairing.c) */
+wa_peer_record_t *wa_sd_find_peer_by_nmi(const uint8_t peer_nmi[ETH_ALEN]);
+#endif
 
 /* Find a peer record by instance name (used by wa_pairing.c) */
 wa_peer_record_t *wa_sd_find_peer_by_name(const char *instance_name);

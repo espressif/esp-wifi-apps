@@ -8,6 +8,8 @@
 #include "wifi_aware.h"
 #include "wa_sd_i.h"
 #include "esp_log.h"
+#include "esp_event.h"
+#include "freertos/FreeRTOS.h"
 #include "esp_nan.h"
 #include "apps_private/wifi_apps_private.h"
 
@@ -65,6 +67,38 @@ esp_err_t wifi_aware_bootstrap_response(const char *instance_name, bool accept)
     return esp_wifi_nan_bootstrap_response(&resp);
 }
 
+static void wa_seed_pending_pairing_initiator(const wa_peer_record_t *peer, uint16_t selected_method)
+{
+    s_pending_pairing.valid = true;
+    s_pending_pairing.self_role = NAN_PAIRING_ROLE_INITIATOR;
+    s_pending_pairing.peer_svc_id = peer->publish_id;
+    s_pending_pairing.own_svc_id = peer->subscribe_id;
+    memcpy(s_pending_pairing.peer_nmi, peer->nmi_addr, 6);
+    s_pending_pairing.selected_method = selected_method;
+}
+
+static esp_err_t wa_start_nan_pairing(uint8_t role, union pairing_cred_t *cred)
+{
+    wa_peer_record_t *peer = wa_sd_find_peer_by_nmi(s_pending_pairing.peer_nmi);
+    bool pairing_verification = (peer != NULL && peer->already_paired);
+
+    ESP_LOGI(TAG, "Starting NAN pairing as %s (pincode=%06lu, verify=%d)",
+             role == NAN_PAIRING_ROLE_INITIATOR ? "INITIATOR" : "RESPONDER",
+             (unsigned long)cred->pincode, pairing_verification);
+
+    wifi_nan_pairing_config_t cfg = {0};
+    cfg.peer_svc_id = s_pending_pairing.peer_svc_id;
+    memcpy(cfg.peer_nmi, s_pending_pairing.peer_nmi, 6);
+    cfg.self_role = role;
+    cfg.pairing_verification = pairing_verification ? 1 : 0;
+    cfg.cred.pincode = cred->pincode;
+
+    esp_err_t ret = esp_wifi_nan_pairing_start(&cfg);
+
+    s_pending_pairing.valid = false;
+    return ret;
+}
+
 esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_method_t method)
 {
     if (!device_name) {
@@ -78,6 +112,16 @@ esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_met
         ESP_LOGE(TAG, "Device '%s' not found in discovery records", device_name);
         return ESP_ERR_NOT_FOUND;
     }
+
+#if WA_PAIRING_SUPPORTED
+    if (current->already_paired) {
+        ESP_LOGI(TAG, "Peer '%s' already paired — seeding PASN verify context (skip bootstrap)",
+                 device_name);
+
+        wa_seed_pending_pairing_initiator(current, 0);
+        return ESP_OK;
+    }
+#endif
 
     /* Map wa_bootstrap_method_t to NAN bootstrap method bits */
     uint16_t selected_method;
@@ -93,6 +137,8 @@ esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_met
     ESP_LOGI(TAG, "Sending bootstrap request: device=%s, pub_id=%u, method=0x%x",
              device_name, current->publish_id, selected_method);
 
+    wa_seed_pending_pairing_initiator(current, selected_method);
+
     wifi_nan_pairing_bootstrap_req_t req = {0};
     req.inst_id = current->subscribe_id;
     req.peer_inst_id = current->publish_id;
@@ -100,7 +146,27 @@ esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_met
     req.selected_method = selected_method;
     req.status = WIFI_NAN_PAIRING_STATUS_ACCEPTED;
 
-    return esp_wifi_nan_bootstrap_request(&req);
+    esp_err_t ret = esp_wifi_nan_bootstrap_request(&req);
+    if (ret != ESP_OK) {
+        s_pending_pairing.valid = false;
+    }
+    return ret;
+}
+
+esp_err_t wifi_aware_set_credentials(union pairing_cred_t *cred)
+{
+    if (!cred) {
+        ESP_LOGE(TAG, "Credentials must not be NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!s_pending_pairing.valid ||
+        s_pending_pairing.self_role != NAN_PAIRING_ROLE_RESPONDER) {
+        ESP_LOGE(TAG, "No pending bootstrap context for responder credentials");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    return wa_start_nan_pairing(NAN_PAIRING_ROLE_RESPONDER, cred);
 }
 
 esp_err_t wifi_aware_pairing_start(union pairing_cred_t *cred)
@@ -110,26 +176,66 @@ esp_err_t wifi_aware_pairing_start(union pairing_cred_t *cred)
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (!s_pending_pairing.valid) {
-        ESP_LOGE(TAG, "No cached bootstrap context to start pairing");
+    if (!s_pending_pairing.valid ||
+        s_pending_pairing.self_role != NAN_PAIRING_ROLE_INITIATOR) {
+        ESP_LOGE(TAG, "No pending bootstrap context for initiator pairing");
         return ESP_ERR_INVALID_STATE;
     }
 
-    ESP_LOGI(TAG, "Starting NAN pairing as %s (pincode=%06lu)",
-             s_pending_pairing.self_role == NAN_PAIRING_ROLE_INITIATOR ? "INITIATOR" : "RESPONDER",
-             (unsigned long)cred->pincode);
+    return wa_start_nan_pairing(NAN_PAIRING_ROLE_INITIATOR, cred);
+}
 
-    wifi_nan_pairing_config_t cfg = {0};
-    cfg.peer_svc_id = s_pending_pairing.peer_svc_id;
-    memcpy(cfg.peer_nmi, s_pending_pairing.peer_nmi, 6);
-    cfg.self_role = s_pending_pairing.self_role;
-    cfg.cred.pincode = cred->pincode;
+ESP_EVENT_DEFINE_BASE(WA_EVENT);
 
-    esp_err_t ret = esp_wifi_nan_pairing_start(&cfg);
+static void wa_post_bootstrap_complete_event(const wifi_nan_bootstrap_event_t *evt)
+{
+    wa_event_bootstrap_complete_t out = {0};
 
-    /* One-shot: clear context regardless of outcome so a stale entry can't
-     * be reused by a later call. */
-    s_pending_pairing.valid = false;
+    out.status = evt->status;
+    out.reason_code = evt->reason_code;
+    memcpy(out.peer_nmi, evt->peer_nmi, ETH_ALEN);
+    out.bootstrap_method = evt->methods;
+    out.ssi_len = 0;
 
-    return ret;
+    esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_COMPLETED, &out, sizeof(out), portMAX_DELAY);
+}
+
+static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
+{
+    if (evt == NULL) {
+        return;
+    }
+
+    if (evt->type == WIFI_NAN_NPBA_TYPE_REQUEST) {
+        s_pending_pairing.valid = true;
+        s_pending_pairing.self_role = NAN_PAIRING_ROLE_RESPONDER;
+        s_pending_pairing.peer_svc_id = evt->peer_svc_id;
+        s_pending_pairing.own_svc_id = evt->own_svc_id;
+        memcpy(s_pending_pairing.peer_nmi, evt->peer_nmi, ETH_ALEN);
+        s_pending_pairing.selected_method = evt->methods;
+
+        wa_event_bootstrap_indication_t ind = {0};
+        ind.peer_svc_id = evt->peer_svc_id;
+        ind.own_svc_id = evt->own_svc_id;
+        memcpy(ind.peer_nmi, evt->peer_nmi, ETH_ALEN);
+        ind.selected_method = evt->methods;
+
+        esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_INDICATION, &ind, sizeof(ind), portMAX_DELAY);
+        return;
+    }
+
+    if (evt->type == WIFI_NAN_NPBA_TYPE_RESPONSE) {
+        wa_post_bootstrap_complete_event(evt);
+    }
+}
+
+void wa_pairing_register_nan_callbacks(void)
+{
+    ESP_ERROR_CHECK(esp_nan_app_set_bootstrap_cb(wa_bootstrap_cb));
+}
+
+void wa_pairing_unregister_nan_callbacks(void)
+{
+    esp_nan_app_set_bootstrap_cb(NULL);
+    memset(&s_pending_pairing, 0, sizeof(s_pending_pairing));
 }

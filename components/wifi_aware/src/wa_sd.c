@@ -150,11 +150,6 @@ static wa_context_t s_ctx;
 static uint8_t s_legacy_peers[MAX_LEGACY_PEERS][ETH_ALEN] = {0};
 static uint8_t s_num_legacy_peers = 0;
 
-#if WA_PAIRING_SUPPORTED
-/* Cached bootstrap context (set in indication/completed handlers, used by wifi_aware_bootstrap_response and wifi_aware_pairing_start) */
-wa_pending_pairing_t s_pending_pairing;
-#endif
-
 /**
  * @brief Allocate a free service-context slot
  * @return Pointer to a cleared, in-use slot, or NULL if all slots are taken
@@ -435,9 +430,16 @@ static void parse_pairing_info_from_txt(wa_pairing_info_t *info,
 }
 #endif /* WA_PAIRING_SUPPORTED */
 
+#if WA_PAIRING_SUPPORTED
+static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uint16_t ssi_len,
+                                         uint8_t publish_id, uint8_t subscribe_id, bool ndpe_support,
+                                         wa_bootstrap_method_t selected_method, wa_security_mode_t mode,
+                                         bool already_paired)
+#else
 static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uint16_t ssi_len,
                                          uint8_t publish_id, uint8_t subscribe_id, bool ndpe_support,
                                          wa_bootstrap_method_t selected_method, wa_security_mode_t mode)
+#endif
 {
     if (ssi == NULL || ssi_len == 0) {
         ESP_LOGE(TAG, "Invalid SSI data");
@@ -511,16 +513,27 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
     record->srv_received = false;
     record->selected_method = selected_method;
     record->mode = mode;
+#if WA_PAIRING_SUPPORTED
+    record->already_paired = already_paired;
+#endif
     memcpy(record->nmi_addr, nmi, 6);
 
     /* Add to the head of the linked list */
     record->next = s_ptr_records_head;
     s_ptr_records_head = record;
 
+#if WA_PAIRING_SUPPORTED
+    ESP_LOGI(TAG, "Added PTR record: service=%s, instance=%s, publish_id=%u, subscribe_id=%u, ndpe=%d, already_paired=%d",
+             record->service_name ? record->service_name : "NULL",
+             record->instance_name ? record->instance_name : "NULL",
+             record->publish_id, record->subscribe_id, record->ndpe_support,
+             record->already_paired);
+#else
     ESP_LOGI(TAG, "Added PTR record: service=%s, instance=%s, publish_id=%u, subscribe_id=%u, ndpe=%d",
              record->service_name ? record->service_name : "NULL",
              record->instance_name ? record->instance_name : "NULL",
              record->publish_id, record->subscribe_id, record->ndpe_support);
+#endif
 
     return ESP_OK;
 }
@@ -732,6 +745,14 @@ static esp_err_t get_ssi_for_srv_record(const char *hostname, uint16_t port,
     return ESP_OK;
 }
 
+#if WA_PAIRING_SUPPORTED
+static wa_peer_record_t *find_ptr_record_by_mac(const uint8_t *peer_mac);
+static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t publish_id,
+                                              uint8_t subscribe_id, bool ndpe_support,
+                                              wa_bootstrap_method_t selected_method,
+                                              wa_security_mode_t mode);
+#endif
+
 /**
  * @brief Event handler for NAN service match
  *
@@ -764,18 +785,30 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
              evt->pairing_setup, evt->bootstrapping_methods, method);
 #endif
 
+#if WA_PAIRING_SUPPORTED
+    ESP_LOGI(TAG, "NAN Service Match: Peer "MACSTR" [Subscribe ID: %d, Publish ID: %d], Datapath %d, NDPE %d, already_paired=%u, selected=%d",
+             MAC2STR(evt->pub_if_mac), evt->subscribe_id, evt->publish_id, evt->datapath_reqd,
+             ndpe_support, evt->already_paired, method);
+#else
     ESP_LOGI(TAG, "NAN Service Match: Peer "MACSTR" [Subscribe ID: %d, Publish ID: %d], Datapath %d, NDPE %d, selected=%d",
              MAC2STR(evt->pub_if_mac), evt->subscribe_id, evt->publish_id, evt->datapath_reqd,
              ndpe_support, method);
+#endif
 
     if (evt->ssi_len > 0) {
         ESP_LOGI(TAG, "Service Specific Info:");
         ESP_LOG_BUFFER_HEXDUMP(TAG, evt->ssi, evt->ssi_len, ESP_LOG_INFO);
 
         /* Parse and store the PTR record information */
+#if WA_PAIRING_SUPPORTED
+        esp_err_t ret = parse_ssi_for_ptr_query(evt->pub_if_mac, evt->ssi, evt->ssi_len,
+                                                 evt->publish_id, evt->subscribe_id, ndpe_support,
+                                                 method, mode, evt->already_paired);
+#else
         esp_err_t ret = parse_ssi_for_ptr_query(evt->pub_if_mac, evt->ssi, evt->ssi_len,
                                                  evt->publish_id, evt->subscribe_id, ndpe_support,
                                                  method, mode);
+#endif
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to parse SSI for PTR query: %s", esp_err_to_name(ret));
             return;
@@ -794,6 +827,26 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
             xTimerChangePeriod(ctx->timer, 1, 0);
         }
     }
+#if WA_PAIRING_SUPPORTED
+    /* After stop/restart subscribe, an already-paired rematch often has no SSI
+     * (no PTR/instance name). Seed a minimal peer record so PASN verify/NDP work. */
+    else if (evt->already_paired) {
+        esp_err_t ret = wa_sd_add_paired_rematch_peer(evt->pub_if_mac, evt->publish_id,
+                                                       evt->subscribe_id, ndpe_support,
+                                                       method, mode);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to add already-paired rematch peer: %s", esp_err_to_name(ret));
+            return;
+        }
+
+        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->stop_on_first_match &&
+            ctx->timer != NULL && ctx->first_matched_record == NULL) {
+            ctx->first_matched_record = s_ptr_records_head;
+            ESP_LOGI(TAG, "stop_on_first_match: already-paired peer matched, ending discovery early");
+            xTimerChangePeriod(ctx->timer, 1, 0);
+        }
+    }
+#endif
 
     /*
      * If publisher doesn't support NDPE, send Follow-up with empty GSP to request SRV record.
@@ -838,6 +891,52 @@ static wa_peer_record_t *find_ptr_record_by_mac(const uint8_t *peer_mac)
     }
     return NULL;
 }
+
+#if WA_PAIRING_SUPPORTED
+/**
+ * Re-subscribe service match for an already paired peer may carry no SSI (no PTR
+ * in the match frame). Create a minimal peer record so pairing/NDP can proceed.
+ */
+static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t publish_id,
+                                              uint8_t subscribe_id, bool ndpe_support,
+                                              wa_bootstrap_method_t selected_method,
+                                              wa_security_mode_t mode)
+{
+    wa_peer_record_t *existing = find_ptr_record_by_mac(nmi);
+
+    if (existing) {
+        existing->publish_id = publish_id;
+        existing->subscribe_id = subscribe_id;
+        existing->ndpe_support = ndpe_support;
+        existing->selected_method = selected_method;
+        existing->mode = mode;
+        existing->already_paired = true;
+        return ESP_OK;
+    }
+
+    wa_peer_record_t *record = calloc(1, sizeof(wa_peer_record_t));
+    if (record == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate memory for already-paired rematch peer");
+        return ESP_ERR_NO_MEM;
+    }
+
+    record->publish_id = publish_id;
+    record->subscribe_id = subscribe_id;
+    record->ndpe_support = ndpe_support;
+    record->selected_method = selected_method;
+    record->mode = mode;
+    record->already_paired = true;
+    record->srv_received = false;
+    memcpy(record->nmi_addr, nmi, 6);
+
+    record->next = s_ptr_records_head;
+    s_ptr_records_head = record;
+
+    ESP_LOGI(TAG, "Added already-paired rematch peer: publish_id=%u, subscribe_id=%u",
+             publish_id, subscribe_id);
+    return ESP_OK;
+}
+#endif
 
 /**
  * @brief Event handler for NAN receive (follow-up messages)
@@ -1171,67 +1270,6 @@ static void got_ip6_event_handler(void *arg, esp_event_base_t event_base,
     }
 }
 
-#if WA_PAIRING_SUPPORTED
-static void nan_bootstrap_indication_event_handler(void *arg, esp_event_base_t event_base,
-                                                  int32_t event_id, void *event_data)
-{
-    wifi_event_nan_bootstrap_indication_t *evt = (wifi_event_nan_bootstrap_indication_t *)event_data;
-    ESP_LOGI(TAG, "Pairing Indication: peer="MACSTR" method=0x%x pub_id=%d",
-             MAC2STR(evt->peer_nmi), evt->selected_method, evt->own_svc_id);
-
-    /* Resolve the service this bootstrap belongs to. An incoming bootstrap
-     * makes us the responder, i.e. the publisher (advertise role). */
-    wa_service_ctx_t *ctx = wa_ctx_resolve(evt->own_svc_id, WA_ROLE_ADVERTISE);
-    wa_security_mode_t mode = (ctx != NULL) ? ctx->security.mode : WA_SEC_OPEN;
-
-    /* Verify method compatibility: initiator sends PIN_CODE_KEYPAD, we must have PIN_CODE_DISPLAY */
-    if ((evt->selected_method & WIFI_NAN_BOOTSTRAP_PIN_CODE_KEYPAD) &&
-        (mode == WA_SEC_PIN_PAIRING || mode == WA_SEC_BOTH_PWD_PIN_PAIRING)) {
-        /* Match: peer's KEYPAD pairs with our DISPLAY */
-        s_pending_pairing.valid = true;
-        s_pending_pairing.self_role = NAN_PAIRING_ROLE_RESPONDER;
-        s_pending_pairing.peer_svc_id = evt->peer_svc_id;
-        s_pending_pairing.own_svc_id = evt->own_svc_id;
-        memcpy(s_pending_pairing.peer_nmi, evt->peer_nmi, 6);
-        s_pending_pairing.selected_method = evt->selected_method;
-
-        if (ctx != NULL && ctx->security.pairing.cb) {
-            ctx->security.pairing.cb(evt->peer_nmi, NULL);
-        }
-    } else {
-        ESP_LOGW(TAG, "No matching bootstrapping method: peer=0x%x, own mode=%d",
-                 evt->selected_method, mode);
-    }
-}
-
-static void nan_bootstrap_completed_event_handler(void *arg, esp_event_base_t event_base,
-                                               int32_t event_id, void *event_data)
-{
-    wifi_event_nan_bootstrap_complete_t *evt = (wifi_event_nan_bootstrap_complete_t *)event_data;
-    ESP_LOGI(TAG, "Pairing Confirm: peer="MACSTR" status=%d method=0x%x reason=%d",
-             MAC2STR(evt->peer_nmi), evt->status, evt->matched_method, evt->reason_code);
-
-    if (evt->status != WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
-        return;
-    }
-
-    /* Seed bootstrap context so the initiator can call wifi_aware_pairing_start(). */
-    s_pending_pairing.valid = true;
-    s_pending_pairing.self_role = NAN_PAIRING_ROLE_INITIATOR;
-    s_pending_pairing.peer_svc_id = evt->peer_svc_id;
-    s_pending_pairing.own_svc_id = evt->own_svc_id;
-    memcpy(s_pending_pairing.peer_nmi, evt->peer_nmi, 6);
-    s_pending_pairing.selected_method = evt->matched_method;
-
-    /* Bootstrap completion makes us the initiator, i.e. the subscriber
-     * (discover role). */
-    wa_service_ctx_t *ctx = wa_ctx_resolve(evt->own_svc_id, WA_ROLE_DISCOVER);
-    if (ctx != NULL && ctx->security.pairing.cb) {
-        ctx->security.pairing.cb(evt->peer_nmi, NULL);
-    }
-}
-#endif /* WA_PAIRING_SUPPORTED */
-
 void wa_sd_register_nan_handlers(void)
 {
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
@@ -1258,24 +1296,10 @@ void wa_sd_register_nan_handlers(void)
                                      IP_EVENT_GOT_IP6,
                                      &got_ip6_event_handler,
                                      NULL));
-#if WA_PAIRING_SUPPORTED
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
-                                     WIFI_EVENT_NAN_BOOTSTRAP_INDICATION,
-                                     &nan_bootstrap_indication_event_handler,
-                                     NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
-                                     WIFI_EVENT_NAN_BOOTSTRAP_COMPLETED,
-                                     &nan_bootstrap_completed_event_handler,
-                                     NULL));
-#endif
 }
 
 void wa_sd_unregister_nan_handlers(void)
 {
-#if WA_PAIRING_SUPPORTED
-    esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_NAN_BOOTSTRAP_INDICATION, &nan_bootstrap_indication_event_handler);
-    esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_NAN_BOOTSTRAP_COMPLETED, &nan_bootstrap_completed_event_handler);
-#endif
     esp_event_handler_unregister(IP_EVENT, IP_EVENT_GOT_IP6, &got_ip6_event_handler);
     esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_NDP_TERMINATED, &nan_ndp_terminated_event_handler);
     esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_NDP_CONFIRM, &nan_ndp_confirm_event_handler);
@@ -1574,8 +1598,36 @@ wa_peer_record_t *wa_sd_find_peer_by_name(const char *name)
 #endif
         current = current->next;
     }
+
+#if WA_PAIRING_SUPPORTED
+    /* Rematch stubs have NMI/IDs only; the app may still pass a cached instance
+     * name from the first discovery — accept the sole already-paired peer. */
+    wa_peer_record_t *only = s_ptr_records_head;
+    if (only != NULL && only->next == NULL && only->already_paired) {
+        ESP_LOGI(TAG, "Resolved '%s' to sole already-paired peer", name);
+        return only;
+    }
+#endif
     return NULL;
 }
+
+#if WA_PAIRING_SUPPORTED
+wa_peer_record_t *wa_sd_find_peer_by_nmi(const uint8_t peer_nmi[ETH_ALEN])
+{
+    if (peer_nmi == NULL) {
+        return NULL;
+    }
+
+    wa_peer_record_t *current = s_ptr_records_head;
+    while (current != NULL) {
+        if (!memcmp(current->nmi_addr, peer_nmi, ETH_ALEN)) {
+            return current;
+        }
+        current = current->next;
+    }
+    return NULL;
+}
+#endif
 
 esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *addr, uint16_t *port)
 {
