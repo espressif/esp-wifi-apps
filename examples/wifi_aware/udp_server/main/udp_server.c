@@ -75,6 +75,7 @@ static void nan_bootstrap_indication_event_handler(void *arg, esp_event_base_t e
         return;
     }
 
+    init_pairing_pin();
     esp_err_t err = wifi_aware_bootstrap_response(NULL, true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to send bootstrap response: %s", esp_err_to_name(err));
@@ -177,15 +178,12 @@ void app_main(void)
 
     const wa_init_config_t wa_cfg = { .trigger = WA_TRIGGER_NONE, .hostname = hostname };
     ESP_ERROR_CHECK(wifi_aware_init(&wa_cfg));
+    ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: hostname=%s, port=%d", hostname, PORT);
 #if CONFIG_ESP_WIFI_NAN_PAIRING
-    init_pairing_pin();
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
                                                WA_EVENT_BOOTSTRAP_INDICATION,
                                                &nan_bootstrap_indication_event_handler,
                                                NULL));
-#endif
-    ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: hostname=%s, port=%d", hostname, PORT);
-#if CONFIG_ESP_WIFI_NAN_PAIRING
     static wa_pairing_info_t pinfo = {
         .vendor_name = "Espressif",
         .model_name = CONFIG_IDF_TARGET,

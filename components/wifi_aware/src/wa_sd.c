@@ -18,7 +18,6 @@
 #include "esp_netif_types.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "freertos/timers.h"
 
 #ifndef ETH_ALEN
 #define ETH_ALEN 6
@@ -131,11 +130,10 @@ typedef struct {
     uint16_t port;                  /* Service port */
 
     /* Discover role */
-    wa_discovery_callback_t callback;       /* Match callback */
-    uint32_t timeout;                       /* Discovery window in seconds */
-    bool stop_on_first_match;               /* End discovery on first match */
-    TimerHandle_t timer;                    /* One-shot discovery timeout timer */
-    wa_peer_record_t *first_matched_record; /* Captured first match (stop_on_first_match) */
+    wa_discovery_callback_t callback;       /* Live match callback (invoked per match) */
+    uint32_t timeout;                       /* Discovery window in seconds (NAN subscribe TTL) */
+    bool stop_on_first_match;               /* Deliver callback only for the first match */
+    bool first_match_delivered;             /* Whether the first match was already delivered */
 } wa_service_ctx_t;
 
 /* Global Wi-Fi Aware context: information about our own NAN services */
@@ -434,13 +432,18 @@ static void parse_pairing_info_from_txt(wa_pairing_info_t *info,
 static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uint16_t ssi_len,
                                          uint8_t publish_id, uint8_t subscribe_id, bool ndpe_support,
                                          wa_bootstrap_method_t selected_method, wa_security_mode_t mode,
-                                         bool already_paired)
+                                         bool already_paired, wa_peer_record_t **out_record)
 #else
 static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uint16_t ssi_len,
                                          uint8_t publish_id, uint8_t subscribe_id, bool ndpe_support,
-                                         wa_bootstrap_method_t selected_method, wa_security_mode_t mode)
+                                         wa_bootstrap_method_t selected_method, wa_security_mode_t mode,
+                                         wa_peer_record_t **out_record)
 #endif
 {
+    if (out_record != NULL) {
+        *out_record = NULL;
+    }
+
     if (ssi == NULL || ssi_len == 0) {
         ESP_LOGE(TAG, "Invalid SSI data");
         return ESP_ERR_INVALID_ARG;
@@ -518,8 +521,12 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
 #endif
     memcpy(record->nmi_addr, nmi, 6);
 
-    /* Add to the head of the linked list */
+    /* Add to the head of the doubly linked list */
+    record->prev = NULL;
     record->next = s_ptr_records_head;
+    if (s_ptr_records_head != NULL) {
+        s_ptr_records_head->prev = record;
+    }
     s_ptr_records_head = record;
 
 #if WA_PAIRING_SUPPORTED
@@ -534,6 +541,10 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
              record->instance_name ? record->instance_name : "NULL",
              record->publish_id, record->subscribe_id, record->ndpe_support);
 #endif
+
+    if (out_record != NULL) {
+        *out_record = record;
+    }
 
     return ESP_OK;
 }
@@ -795,19 +806,27 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
              ndpe_support, method);
 #endif
 
+    /* If discovery was configured to stop on the first match, ignore any
+     * further matches once the first peer has been delivered to the callback. */
+    if (ctx != NULL && ctx->stop_on_first_match && ctx->first_match_delivered) {
+        ESP_LOGI(TAG, "stop_on_first_match: ignoring additional peer match");
+        return;
+    }
+
     if (evt->ssi_len > 0) {
         ESP_LOGI(TAG, "Service Specific Info:");
         ESP_LOG_BUFFER_HEXDUMP(TAG, evt->ssi, evt->ssi_len, ESP_LOG_INFO);
 
         /* Parse and store the PTR record information */
+        wa_peer_record_t *new_record = NULL;
 #if WA_PAIRING_SUPPORTED
         esp_err_t ret = parse_ssi_for_ptr_query(evt->pub_if_mac, evt->ssi, evt->ssi_len,
                                                  evt->publish_id, evt->subscribe_id, ndpe_support,
-                                                 method, mode, evt->already_paired);
+                                                 method, mode, evt->already_paired, &new_record);
 #else
         esp_err_t ret = parse_ssi_for_ptr_query(evt->pub_if_mac, evt->ssi, evt->ssi_len,
                                                  evt->publish_id, evt->subscribe_id, ndpe_support,
-                                                 method, mode);
+                                                 method, mode, &new_record);
 #endif
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to parse SSI for PTR query: %s", esp_err_to_name(ret));
@@ -815,16 +834,13 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
         }
 
         /*
-         * If discovery was configured to stop on the first match, cancel the
-         * pending timeout and have the discovery callback fire immediately with
-         * this first peer. We reschedule the existing one-shot timer to expire
-         * ASAP so the callback still runs in the timer task (not the Wi-Fi task).
+         * Live discovery: invoke the user callback immediately with the peer
+         * just matched (the head of the doubly linked list). The callback may
+         * walk ->next to reach peers discovered earlier in this window.
          */
-        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->stop_on_first_match &&
-            ctx->timer != NULL && ctx->first_matched_record == NULL) {
-            ctx->first_matched_record = s_ptr_records_head;  /* the record just added */
-            ESP_LOGI(TAG, "stop_on_first_match: first peer matched, ending discovery early");
-            xTimerChangePeriod(ctx->timer, 1, 0);
+        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->callback != NULL) {
+            ctx->first_match_delivered = true;
+            ctx->callback((wa_matched_peer_t *)new_record);
         }
     }
 #if WA_PAIRING_SUPPORTED
@@ -839,11 +855,16 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
             return;
         }
 
-        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->stop_on_first_match &&
-            ctx->timer != NULL && ctx->first_matched_record == NULL) {
-            ctx->first_matched_record = s_ptr_records_head;
-            ESP_LOGI(TAG, "stop_on_first_match: already-paired peer matched, ending discovery early");
-            xTimerChangePeriod(ctx->timer, 1, 0);
+        /*
+         * Live discovery: deliver the already-paired peer to the callback now,
+         * the same way the SSI path does. The record was just added/updated by
+         * wa_sd_add_paired_rematch_peer(), so resolve it by MAC to pass it on.
+         */
+        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->callback != NULL) {
+            wa_peer_record_t *paired_record = find_ptr_record_by_mac(evt->pub_if_mac);
+            ESP_LOGI(TAG, "stop_on_first_match: already-paired peer matched, delivering to callback");
+            ctx->first_match_delivered = true;
+            ctx->callback((wa_matched_peer_t *)paired_record);
         }
     }
 #endif
@@ -1310,13 +1331,7 @@ void wa_sd_unregister_nan_handlers(void)
 
 void wa_sd_cleanup_resources(void)
 {
-    /* Cancel any in-flight discovery timers and clear all service contexts */
-    for (int i = 0; i < ESP_WIFI_NAN_MAX_SVC_SUPPORTED; i++) {
-        if (s_ctx.services[i].timer != NULL) {
-            xTimerDelete(s_ctx.services[i].timer, 0);
-            s_ctx.services[i].timer = NULL;
-        }
-    }
+    /* Clear all service contexts */
     memset(&s_ctx, 0, sizeof(s_ctx));
 
     /* Free PTR records linked list */
@@ -1343,45 +1358,6 @@ void wa_sd_cleanup_resources(void)
     /* Clear legacy peers tracking */
     memset(s_legacy_peers, 0, sizeof(s_legacy_peers));
     s_num_legacy_peers = 0;
-}
-
-/**
- * @brief FreeRTOS timer callback for service discovery timeout
- * This runs in the timer daemon task with normal priority (won't starve WiFi task)
- */
-static void discovery_timeout_callback(TimerHandle_t xTimer)
-{
-    /* The owning service context is stashed in the timer ID */
-    wa_service_ctx_t *ctx = (wa_service_ctx_t *)pvTimerGetTimerID(xTimer);
-    if (ctx == NULL) {
-        xTimerDelete(xTimer, 0);
-        return;
-    }
-
-    wa_discovery_callback_t callback = ctx->callback;
-
-    /* When stopping on first match, report only that peer; otherwise the whole
-     * list collected over the discovery window. */
-    wa_peer_record_t *records = ctx->first_matched_record ? ctx->first_matched_record
-                                                          : s_ptr_records_head;
-
-    if (ctx->first_matched_record != NULL) {
-        ESP_LOGI(TAG, "Service discovery ended early (first match)");
-    } else {
-        ESP_LOGI(TAG, "Service discovery timeout reached");
-    }
-
-    /* Clear the discovery timer state before invoking the callback */
-    ctx->timer = NULL;
-    ctx->first_matched_record = NULL;
-
-    /* Call the user-provided callback with the discovered records */
-    if (callback != NULL) {
-        callback((wa_matched_peer_t *)records);
-    }
-
-    /* Delete the timer as it's a one-shot timer */
-    xTimerDelete(xTimer, 0);
 }
 
 static const char *wa_proto_str(wa_proto_t proto)
@@ -1544,35 +1520,12 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
     }
 
     ESP_LOGI(TAG, "NAN service subscription started successfully (ID: %d, service: %s)", sub_id, subscribe_cfg.service_name);
-
-    /* Create and start FreeRTOS software timer for discovery timeout */
-    if (callback != NULL) {
-        /* Create a one-shot timer that runs in the timer daemon task (normal priority).
-         * The owning service context is stored as the timer ID. */
-        ctx->timer = xTimerCreate(
-            "wifi_aware_discovery",             /* Timer name */
-            pdMS_TO_TICKS(timeout * 1000),      /* Timer period in ticks (timeout is in seconds) */
-            pdFALSE,                            /* Auto-reload: false (one-shot) */
-            (void *)ctx,                        /* Timer ID: owning service context */
-            discovery_timeout_callback          /* Callback function */
-        );
-
-        if (ctx->timer == NULL) {
-            ESP_LOGE(TAG, "Failed to create discovery timer");
-            ctx->in_use = false;
-            return ESP_ERR_NO_MEM;
-        }
-
-        /* Start the timer */
-        if (xTimerStart(ctx->timer, 0) != pdPASS) {
-            ESP_LOGE(TAG, "Failed to start discovery timer");
-            xTimerDelete(ctx->timer, 0);
-            ctx->timer = NULL;
-            ctx->in_use = false;
-            return ESP_FAIL;
-        }
-
-        ESP_LOGI(TAG, "Discovery timer started for %lu s%s", timeout,
+    if (timeout == 0) {
+        /* ttl == 0: no discovery timeout, discovery runs until explicitly stopped */
+        ESP_LOGI(TAG, "Live discovery active (no timeout, runs until stopped)%s",
+                 ctx->stop_on_first_match ? " (stop on first match)" : "");
+    } else {
+        ESP_LOGI(TAG, "Live discovery active for %lu s%s", timeout,
                  ctx->stop_on_first_match ? " (stop on first match)" : "");
     }
 
@@ -1916,13 +1869,6 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
  */
 static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
 {
-    /* Cancel the discovery timeout timer, if any */
-    if (ctx->timer != NULL) {
-        xTimerDelete(ctx->timer, 0);
-        ctx->timer = NULL;
-    }
-    ctx->first_matched_record = NULL;
-
     /* Resolve the own service id and peer count from the stack by service name.
      * (The stack owns the publish/subscribe id and peer records, so we query
      * rather than cache them.) */
@@ -1972,13 +1918,17 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
         ESP_LOGW(TAG, "Failed to cancel NAN service id=%u: %s", svc_id, esp_err_to_name(ret));
     }
 
-    /* Free the peer records this (discover) service collected */
+    /* Clear the doubly linked list of peer records this (discover) service
+     * collected, fixing up the prev links of any surviving nodes. */
     if (ctx->role == WA_ROLE_DISCOVER) {
         wa_peer_record_t **pp = &s_ptr_records_head;
         while (*pp != NULL) {
             wa_peer_record_t *rec = *pp;
             if (rec->subscribe_id == svc_id) {
                 *pp = rec->next;
+                if (rec->next != NULL) {
+                    rec->next->prev = rec->prev;
+                }
                 free(rec->service_name);
                 free(rec->instance_name);
                 free(rec);
