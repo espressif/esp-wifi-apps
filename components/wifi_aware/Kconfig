@@ -1,3 +1,13 @@
 menu "Wi-Fi Aware Configuration"
 
+    config WIFI_AWARE_STATIC_ND6
+        bool
+        default y
+        select LWIP_ND6
+        select LWIP_ND6_SUPPORT_STATIC_ENTRIES
+        help
+            Wi-Fi Aware pins static IPv6 neighbor entries for the NAN datapath,
+            required for iOS interop (iOS peers don't run Neighbor Discovery).
+            Always enabled by this component.
+
 endmenu

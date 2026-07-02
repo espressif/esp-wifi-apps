@@ -34,6 +34,14 @@ extern "C" {
 #define WA_NDPE_SUPPORT     0
 #endif
 
+/* Device-global NAN group management protection (IGTKSA/BIGTKSA) — the
+ * wifi_nan_sync_config_t::group_mgmt_prot field was added in IDF v6.2. */
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 2, 0)
+#define WA_GROUP_MGMT_PROT_SUPPORTED  1
+#else
+#define WA_GROUP_MGMT_PROT_SUPPORTED  0
+#endif
+
 #ifdef CONFIG_ESP_WIFI_NAN_SECURITY
 #define WA_SECURE_NDP_SUPPORTED  1
 #else

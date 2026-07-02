@@ -90,6 +90,34 @@ static void nan_bootstrap_indication_event_handler(void *arg, esp_event_base_t e
 }
 #endif
 
+static void udp_server_task(void *pvParameters);
+
+static bool find_nan_netif(esp_netif_t *netif, void *ctx)
+{
+    char name[10];
+    if (netif == NULL || esp_netif_get_netif_impl_name(netif, name) != ESP_OK) {
+        return false;
+    }
+    return strcmp("na1", name) == 0;
+}
+
+/* Start the UDP server once an IPv6 address has been assigned over the NDP
+ * datapath. GOT_IP6 can fire more than once, so guard against starting the
+ * task multiple times. */
+static void got_ip6_handler(void *arg, esp_event_base_t event_base,
+                            int32_t event_id, void *event_data)
+{
+    static bool s_server_started = false;
+
+    if (s_server_started) {
+        return;
+    }
+    s_server_started = true;
+
+    ESP_LOGI(TAG, "Got IPv6 address, starting UDP server");
+    xTaskCreate(udp_server_task, "udp_server", 4096, NULL, 5, NULL);
+}
+
 static void udp_server_task(void *pvParameters)
 {
     char rx_buffer[128];
@@ -121,6 +149,15 @@ static void udp_server_task(void *pvParameters)
         struct sockaddr_in6 source_addr;
         socklen_t socklen = sizeof(source_addr);
 
+        /* Resolve the NAN interface index once; replies go to the peer's
+         * link-local address, which lwip can only route with the matching
+         * scope/zone set on the destination sockaddr. */
+        uint32_t nan_scope_id = 0;
+        esp_netif_t *nan_netif = esp_netif_find_if(find_nan_netif, NULL);
+        if (nan_netif != NULL) {
+            nan_scope_id = esp_netif_get_netif_impl_index(nan_netif);
+        }
+
         while (1) {
             ESP_LOGI(TAG, "Waiting for data");
             int len = recvfrom(sock, rx_buffer, sizeof(rx_buffer) - 1, 0,
@@ -139,7 +176,10 @@ static void udp_server_task(void *pvParameters)
             ESP_LOGI(TAG, "Received %d bytes from %s:", len, addr_str);
             ESP_LOGI(TAG, "%s", rx_buffer);
 
-            /* Reply with an "OK: " prefix so the client recognizes the ack. */
+            /* Reply with an "OK: " prefix so the client recognizes the ack.
+             * Pin the reply to the NAN interface so the link-local destination
+             * resolves to the peer's NDI. */
+            source_addr.sin6_scope_id = nan_scope_id;
             int tx_len = snprintf(tx_buffer, sizeof(tx_buffer), "OK: %s", rx_buffer);
             err = sendto(sock, tx_buffer, tx_len, 0,
                          (struct sockaddr *)&source_addr, sizeof(source_addr));
@@ -163,6 +203,9 @@ void app_main(void)
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_GOT_IP6,
+                                               &got_ip6_handler, NULL));
 
     /* Build hostname and initialize Wi-Fi Aware with it, then start advertising */
     uint8_t mac[6];
@@ -219,7 +262,5 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_aware_service_advertise(&svc_cfg, PORT, NULL, 0));
 #endif
     free(hostname);
-
-   xTaskCreate(udp_server_task, "udp_server", 4096, NULL, 5, NULL);
 }
 

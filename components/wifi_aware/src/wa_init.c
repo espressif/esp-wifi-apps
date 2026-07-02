@@ -70,6 +70,9 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #if WA_PAIRING_SUPPORTED
             nan_cfg.use_nvs_for_caching = (config != NULL) ? config->use_nvs_for_caching : false;
 #endif
+#if WA_GROUP_MGMT_PROT_SUPPORTED && WA_SECURE_NDP_SUPPORTED
+            nan_cfg.group_mgmt_prot = true;   /* device-global IGTKSA/BIGTKSA (Beacon + multicast-SDF BIP) */
+#endif
             ret = esp_wifi_nan_sync_start(&nan_cfg);
         }
 #if 0 /* USD (Unsynchronised Service Discovery) path — disabled for now */

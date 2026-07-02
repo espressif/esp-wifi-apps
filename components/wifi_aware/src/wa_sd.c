@@ -86,6 +86,11 @@ typedef enum {
     GSP_SUBATTR_VENDOR_SPECIFIC     = 0xDD,
 } gsp_subattr_id_t;
 
+/* GSP sub-attribute TLV header: 1-byte ID + 2-byte Length (see add_gsp_subattr).
+ * Kept as a single constant so buffer-size math stays in lockstep with the
+ * encoder as sub-attributes are added. */
+#define GSP_SUBATTR_HDR_LEN     (1 + 2)
+
 /* Head of the PTR records linked list */
 static wa_peer_record_t *s_ptr_records_head = NULL;
 
@@ -273,7 +278,7 @@ static int add_ssi_gsp_attr(uint8_t *buf)
 static int add_gsp_subattr(uint8_t *buf, uint8_t sub_attr_id, const void *payload, uint16_t len)
 {
     /* TLV format: 1 byte ID + 2 bytes Length + N bytes Value */
-    uint16_t total_len = 1 + 2 + len;
+    uint16_t total_len = GSP_SUBATTR_HDR_LEN + len;
     uint8_t *ptr = buf;
 
     *ptr++ = sub_attr_id;
@@ -662,12 +667,12 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name, const char *in
     uint16_t ssi_len = sizeof(wifi_nan_wfa_ssi_t);
 
     if (mode == WA_SEC_OPEN || mode == WA_SEC_PWD) {
-        ssi_len += strlen(service_name) + 3
-                   + strlen(instance_name) + 3;
+        ssi_len += strlen(service_name) + GSP_SUBATTR_HDR_LEN
+                   + strlen(instance_name) + GSP_SUBATTR_HDR_LEN;
     }
 
     if (txt && txt_len > 0)
-        ssi_len += txt_len + 3;
+        ssi_len += txt_len + GSP_SUBATTR_HDR_LEN;
 
     uint8_t *ssi = calloc(1, ssi_len);
     if (ssi == NULL) {
@@ -709,26 +714,27 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name, const char *in
  *
  * This creates the Service Specific Info for an SRV/AAAA response containing:
  * - Transport Port (port number)
- * - Instance Name (DNS-SD hostname)
+ * - Service Name (DNS-SD service type)
  *
- * @param hostname DNS-SD hostname (e.g., "printer123")
+ * @param service_name DNS-SD service name (e.g., "_ipp._tcp")
  * @param port Port number where service is listening
  * @param addr IPv6 address (currently unused, conveyed via NDI/IPv6 Link Local TLV)
  * @param ssi_out Output buffer for SSI (caller must free)
  * @param ssi_len_out Output length of SSI
  * @return ESP_OK on success, error code otherwise
  */
-static esp_err_t get_ssi_for_srv_record(const char *hostname, uint16_t port,
+static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
                                         uint8_t **ssi_out, uint16_t *ssi_len_out)
 {
-    if (hostname == NULL || ssi_out == NULL || ssi_len_out == NULL) {
+    if (service_name == NULL || ssi_out == NULL || ssi_len_out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
     /* Allocate buffer for SSI */
     uint16_t ssi_len = sizeof(wifi_nan_wfa_ssi_t)
-                       + strlen(hostname) + 3 //hostname sub-attr
-                       + 2 + 3; //Transport Port sub-attr
+                       + strlen(service_name) + GSP_SUBATTR_HDR_LEN //Service Name sub-attr
+                       + 2 + GSP_SUBATTR_HDR_LEN  //Transport Port sub-attr
+                       + 1 + GSP_SUBATTR_HDR_LEN; //Transport Protocol sub-attr
     uint8_t *ssi = calloc(1, ssi_len);
     if (ssi == NULL) {
         ESP_LOGE(TAG, "Failed to allocate SSI buffer");
@@ -742,16 +748,19 @@ static esp_err_t get_ssi_for_srv_record(const char *hostname, uint16_t port,
     /* Add Transport Port sub-attribute */
     ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_TRANSPORT_PORT,
                               &port, sizeof(port));
+    uint8_t val = 0x11; //UDP
+    ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_TRANSPORT_PROTOCOL,
+                               &val, 1);
 
-    /* Add Instance Name (hostname) sub-attribute */
-    ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_INSTANCE_NAME,
-                               hostname, strlen(hostname));
+    /* Add Service Name sub-attribute */
+    ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_SERVICE_NAME,
+                               service_name, strlen(service_name));
 
     *ssi_out = ssi;
     *ssi_len_out = ssi_len;
 
-    ESP_LOGI(TAG, "Created SRV record SSI: hostname=%s, port=%u, len=%u",
-             hostname, port, ssi_len);
+    ESP_LOGI(TAG, "Created SRV record SSI: service_name=%s, port=%u, len=%u",
+             service_name, port, ssi_len);
 
     return ESP_OK;
 }
@@ -1017,7 +1026,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
         /* Create and send SRV record */
         uint8_t *srv_ssi = NULL;
         uint16_t srv_ssi_len = 0;
-        esp_err_t ret = get_ssi_for_srv_record(pub_info->hostname, pub_info->port, &srv_ssi, &srv_ssi_len);
+        esp_err_t ret = get_ssi_for_srv_record(pub_info->service_name, pub_info->port, &srv_ssi, &srv_ssi_len);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SRV record SSI");
             return;
@@ -1120,12 +1129,11 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
             ESP_LOGE(TAG, "No published service info for publish_id=%u", evt->publish_id);
             return;
         }
-        const char *hostname = pub_info->hostname;
         uint16_t port = pub_info->port;
 
         uint8_t *ssi = NULL;
         uint16_t ssi_len = 0;
-        ret = get_ssi_for_srv_record(hostname, port, &ssi, &ssi_len);
+        ret = get_ssi_for_srv_record(pub_info->service_name, port, &ssi, &ssi_len);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SSI for SRV record");
             return;
@@ -1142,7 +1150,7 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
             ESP_LOGE(TAG, "Failed to respond to NDP request: %s", esp_err_to_name(ret));
         } else {
             ESP_LOGI(TAG, "Accepted NDP from ESP peer "MACSTR" with SRV record (host=%s, port=%u)",
-                     MAC2STR(evt->peer_nmi), hostname, port);
+                     MAC2STR(evt->peer_nmi), pub_info->service_name, port);
         }
         return;
     }
@@ -1424,6 +1432,12 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
      * These types only exist in IDF builds with secure NDP / pairing enabled. */
 #if WA_SECURE_NDP_SUPPORTED
     wifi_nan_discovery_security_params_t sec_params = {0};
+    /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
+     * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
+     * Actual key exchange is gated on the peer also advertising support in its
+     * CSIA. */
+    sec_params.group_data_prot = 1;
+    sec_params.group_mgmt_prot = 1;
 #if WA_PAIRING_SUPPORTED
     wifi_nan_pairing_cfg_t pairing_cfg = {0};
 #endif
@@ -1694,6 +1708,12 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
      * These types only exist in IDF builds with secure NDP / pairing enabled. */
 #if WA_SECURE_NDP_SUPPORTED
     wifi_nan_discovery_security_params_t sec_params = {0};
+    /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
+     * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
+     * Actual key exchange is gated on the peer also advertising support in its
+     * CSIA. */
+    sec_params.group_data_prot = 1;
+    sec_params.group_mgmt_prot = 1;
 #if WA_PAIRING_SUPPORTED
     wifi_nan_pairing_cfg_t pairing_cfg = {0};
 #endif
