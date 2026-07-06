@@ -397,6 +397,21 @@ esp_err_t wifi_aware_stop_discovery(const wa_service_info_t *desc);
 esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *ip6_addr, uint16_t *port);
 
 /**
+ * @brief Terminate an active NAN datapath connection to a peer
+ *
+ * Ends the NDP previously established via wifi_aware_request_connection() for
+ * the given device. The peer record is kept (discovery remains valid) but the
+ * active datapath state is cleared.
+ *
+ * @param[in] device_name Identifier from discovery — either the peer's instance
+ *                        name or its pairingName TXT entry (resolved internally)
+ * @return ESP_OK on success, ESP_ERR_INVALID_ARG if device_name is NULL,
+ *         ESP_ERR_NOT_FOUND if device unknown, ESP_ERR_INVALID_STATE if no
+ *         active NDP exists for this peer
+ */
+esp_err_t wifi_aware_terminate_connection(const char *device_name);
+
+/**
  * @brief Advertise a service over NAN
  *
  * Hostname is taken from the wifi_aware_init() config (NULL if unset).
