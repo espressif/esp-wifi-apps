@@ -413,9 +413,6 @@ esp_err_t wifi_aware_terminate_connection(const char *device_name);
 
 /**
  * @brief Advertise a service over NAN
- *
- * Hostname is taken from the wifi_aware_init() config (NULL if unset).
- *
  * @param service_cfg Service configuration (instance name, type, proto, TXT records)
  * @param port Service port number for the NAN datapath
  * @param security Datapath security configuration (NULL for open datapath)

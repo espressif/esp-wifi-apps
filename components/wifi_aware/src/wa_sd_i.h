@@ -89,6 +89,7 @@ typedef struct wa_peer_record {
     uint8_t subscribe_id;
     uint8_t ndp_id;
     uint8_t nmi_addr[ETH_ALEN];
+    uint8_t ndi_addr[ETH_ALEN];   /* Peer's NDI; valid when ndp_id != 0 */
     ip6_addr_t ipv6_addr;
     uint16_t port;
     char hostname[64];

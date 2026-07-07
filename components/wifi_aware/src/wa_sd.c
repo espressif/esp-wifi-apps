@@ -1216,6 +1216,8 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         ESP_LOGI(TAG, "Datapath established successfully");
 
         if (found_record != NULL) {
+            found_record->ndp_id = evt->ndp_id;
+            memcpy(found_record->ndi_addr, evt->peer_ndi, ETH_ALEN);
 #if WA_NDPE_SUPPORT
             /* Store IPv6 address from ipv6_identifier (only available with NDPE support) */
             found_record->ipv6_addr.addr[0] = htonl(0xfe800000ul);
@@ -1297,6 +1299,7 @@ static void nan_ndp_terminated_event_handler(void *arg, esp_event_base_t event_b
     while (current != NULL) {
         if (current->ndp_id == evt->ndp_id) {
             current->ndp_id = 0;
+            memset(current->ndi_addr, 0, ETH_ALEN);
             memset(&current->ipv6_addr, 0, sizeof(current->ipv6_addr));
             current->srv_received = false;
             break;
@@ -1746,12 +1749,12 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
 
 esp_err_t wifi_aware_terminate_connection(const char *device_name)
 {
-    ESP_LOGI(TAG, "Terminating connection: device=%s", device_name);
-
     if (device_name == NULL) {
         ESP_LOGE(TAG, "Invalid parameters: device_name must not be NULL");
         return ESP_ERR_INVALID_ARG;
     }
+
+    ESP_LOGI(TAG, "Terminating connection: device=%s", device_name);
 
     wa_peer_record_t *found_record = wa_sd_find_peer_by_name(device_name);
     if (found_record == NULL) {
@@ -1766,7 +1769,7 @@ esp_err_t wifi_aware_terminate_connection(const char *device_name)
 
     wifi_nan_datapath_end_req_t end = {0};
     end.ndp_id = found_record->ndp_id;
-    memcpy(end.peer_mac, found_record->nmi_addr, ETH_ALEN);
+    memcpy(end.peer_mac, found_record->ndi_addr, ETH_ALEN);
 
     esp_err_t ret = esp_wifi_nan_datapath_end(&end);
     if (ret != ESP_OK) {
@@ -1774,8 +1777,9 @@ esp_err_t wifi_aware_terminate_connection(const char *device_name)
         return ret;
     }
 
-    ESP_LOGI(TAG, "Ended datapath ndp_id=%u with " MACSTR, end.ndp_id, MAC2STR(end.peer_mac));
+    ESP_LOGI(TAG, "Ended datapath ndp_id=%u with peer NDI " MACSTR, end.ndp_id, MAC2STR(end.peer_mac));
     found_record->ndp_id = 0;
+    memset(found_record->ndi_addr, 0, ETH_ALEN);
     memset(&found_record->ipv6_addr, 0, sizeof(found_record->ipv6_addr));
     found_record->srv_received = false;
     return ESP_OK;
@@ -2038,7 +2042,7 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
                     }
                     wifi_nan_datapath_end_req_t end = {0};
                     end.ndp_id = peers[i].ndp_id;
-                    memcpy(end.peer_mac, peers[i].peer_nmi, ETH_ALEN);
+                    memcpy(end.peer_mac, peers[i].peer_ndi, ETH_ALEN);
                     esp_err_t e = esp_wifi_nan_datapath_end(&end);
                     if (e != ESP_OK) {
                         ESP_LOGW(TAG, "Failed to end datapath ndp_id=%u: %s", end.ndp_id, esp_err_to_name(e));
