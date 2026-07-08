@@ -94,8 +94,16 @@ typedef enum {
 /* Head of the PTR records linked list */
 static wa_peer_record_t *s_ptr_records_head = NULL;
 
-/* Semaphore for IPv6 address assignment wait */
-static SemaphoreHandle_t s_got_ip6_sem = NULL;
+/*
+ * Datapath-confirm signalling for wifi_aware_request_connection().
+ *
+ * The peer IPv6 address and transport port are populated by the asynchronous
+ * NDP-confirm handler, so a connection request blocks on this semaphore until
+ * that handler has run. s_ndp_confirm_status carries the peer's NDP result so
+ * the caller can tell an accepted datapath from a rejected one.
+ */
+static SemaphoreHandle_t s_ndp_confirm_sem = NULL;
+static volatile int s_ndp_confirm_status = -1;
 
 /*
  * Per-service context.
@@ -1259,6 +1267,13 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         ESP_LOGW(TAG, "NDP Rejected by peer "MACSTR" [NDP ID: %d]",
                  MAC2STR(evt->peer_ndi), evt->ndp_id);
     }
+
+    /* Wake any pending wifi_aware_request_connection() with the NDP result.
+     * The record (peer IPv6 + port) is fully populated at this point. */
+    s_ndp_confirm_status = evt->status;
+    if (s_ndp_confirm_sem != NULL) {
+        xSemaphoreGive(s_ndp_confirm_sem);
+    }
 }
 
 /**
@@ -1289,13 +1304,10 @@ static void got_ip6_event_handler(void *arg, esp_event_base_t event_base,
 
     /* Check if this is for the NAN interface */
     if (evt->esp_netif == s_nan_netif) {
+        /* The NAN netif's link-local IPv6 is a deterministic EUI-64 address
+         * assigned at interface start; log it for visibility. */
         ESP_LOGI(TAG, "Got IPv6 address on NAN interface (index: %d): " IPV6STR,
                  evt->ip_index, IPV62STR(evt->ip6_info.ip));
-
-        /* Signal the semaphore if waiting for IPv6 link to be active */
-        if (s_got_ip6_sem != NULL) {
-            xSemaphoreGive(s_got_ip6_sem);
-        }
     }
 }
 
@@ -1358,10 +1370,11 @@ void wa_sd_cleanup_resources(void)
     s_ptr_records_head = NULL;
 
     /* Delete semaphore */
-    if (s_got_ip6_sem != NULL) {
-        vSemaphoreDelete(s_got_ip6_sem);
-        s_got_ip6_sem = NULL;
+    if (s_ndp_confirm_sem != NULL) {
+        vSemaphoreDelete(s_ndp_confirm_sem);
+        s_ndp_confirm_sem = NULL;
     }
+    s_ndp_confirm_status = -1;
 
     /* Clear legacy peers tracking */
     memset(s_legacy_peers, 0, sizeof(s_legacy_peers));
@@ -1614,14 +1627,18 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
     ESP_LOGI(TAG, "Found service record: instance=%s, publish_id=%u",
              found_record->instance_name, found_record->publish_id);
 
-    /* Create semaphore for waiting IPv6 address assignment */
-    if (s_got_ip6_sem == NULL) {
-        s_got_ip6_sem = xSemaphoreCreateBinary();
-        if (s_got_ip6_sem == NULL) {
-            ESP_LOGE(TAG, "Failed to create GOT_IP6 semaphore");
+    /* Signalled by the NDP-confirm handler once the datapath result is known
+     * and the peer IPv6/port have been stored in the record. */
+    if (s_ndp_confirm_sem == NULL) {
+        s_ndp_confirm_sem = xSemaphoreCreateBinary();
+        if (s_ndp_confirm_sem == NULL) {
+            ESP_LOGE(TAG, "Failed to create NDP-confirm semaphore");
             return ESP_ERR_NO_MEM;
         }
     }
+    /* Drop any stale signal from a previous attempt. */
+    xSemaphoreTake(s_ndp_confirm_sem, 0);
+    s_ndp_confirm_status = -1;
 
     /* Send NAN datapath request */
     wifi_nan_datapath_req_t ndp_req = {0};
@@ -1636,28 +1653,37 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
 
     /* Store the ndp_id in the record */
     found_record->ndp_id = (uint8_t)ndp_id;
-    ESP_LOGI(TAG, "NDP request sent (ndp_id=%u), waiting for IPv6 link...", found_record->ndp_id);
+    ESP_LOGI(TAG, "NDP request sent (ndp_id=%u), waiting for datapath confirm...", found_record->ndp_id);
 
-    /* Wait for IPv6 address assignment (with 10 second timeout) */
-    if (xSemaphoreTake(s_got_ip6_sem, pdMS_TO_TICKS(5000)) == pdTRUE) {
-        ESP_LOGI(TAG, "IPv6 link is active");
-
-        /* Fill output parameters with resolved service information */
-        if (addr != NULL) {
-            memcpy(addr, &found_record->ipv6_addr, sizeof(ip6_addr_t));
-            //ESP_LOGI(TAG, "Resolved IPv6 address: " IPV6STR, IPV62STR(*addr));
-        }
-
-        if (port != NULL) {
-            *port = found_record->port;
-            ESP_LOGI(TAG, "Resolved port: %u", *port);
-        }
-
-        return ESP_OK;
-    } else {
-        ESP_LOGW(TAG, "Timeout waiting for IPv6 link");
+    /*
+     * Block until the NDP-confirm handler runs: it establishes the datapath
+     * and stores the peer IPv6/port that we return. The NAN interface's own
+     * link-local IPv6 is already valid by this point, so the confirm is the
+     * only thing the caller needs to wait on.
+     */
+    if (xSemaphoreTake(s_ndp_confirm_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        ESP_LOGW(TAG, "Timeout waiting for datapath confirm");
         return ESP_ERR_TIMEOUT;
     }
+
+    if (s_ndp_confirm_status != NDP_STATUS_ACCEPTED) {
+        ESP_LOGE(TAG, "Datapath rejected by peer (status=%d)", s_ndp_confirm_status);
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Datapath ready");
+
+    /* Fill output parameters with resolved service information */
+    if (addr != NULL) {
+        memcpy(addr, &found_record->ipv6_addr, sizeof(ip6_addr_t));
+    }
+
+    if (port != NULL) {
+        *port = found_record->port;
+        ESP_LOGI(TAG, "Resolved port: %u", *port);
+    }
+
+    return ESP_OK;
 }
 
 esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t port,
