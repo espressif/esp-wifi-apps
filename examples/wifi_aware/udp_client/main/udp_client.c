@@ -227,35 +227,28 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
     }
 }
 
-static bool find_nan_netif(esp_netif_t *netif, void *ctx)
-{
-    char name[10];
-    if (esp_netif_get_netif_impl_name(netif, name) != ESP_OK || netif == NULL) {
-        return false;
-    }
-    return strcmp("na1", name) == 0;
-}
-
 static void udp_client_task(void *pvParameters)
 {
     char rx_buffer[128];
     char addr_str[INET6_ADDRSTRLEN];
     struct sockaddr_in6 dest_addr = {0};
 
+    /* Destination is fixed for the life of the task, so build it once. */
+    memcpy(&dest_addr.sin6_addr, &s_dest_addr.u_addr.ip6, sizeof(dest_addr.sin6_addr));
+    dest_addr.sin6_family = AF_INET6;
+    dest_addr.sin6_port = htons(s_dest_port);
+
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey(WA_NETIF_KEY);
+    if (netif != NULL) {
+        dest_addr.sin6_scope_id = esp_netif_get_netif_impl_index(netif);
+        ESP_LOGI(TAG, "NAN interface index: %" PRIu32, dest_addr.sin6_scope_id);
+    }
+
+    inet_ntop(AF_INET6, &dest_addr.sin6_addr, addr_str, sizeof(addr_str));
+
+    /* Outer loop only runs again if the socket hits an error and needs to be
+     * rebuilt; on the happy path we keep reusing the same socket. */
     while (1) {
-        memcpy(&dest_addr.sin6_addr, &s_dest_addr.u_addr.ip6, sizeof(dest_addr.sin6_addr));
-        dest_addr.sin6_family = AF_INET6;
-        dest_addr.sin6_port = htons(s_dest_port);
-
-        char iface_name[10];
-        esp_netif_t *netif = esp_netif_find_if(find_nan_netif, iface_name);
-        if (netif != NULL) {
-            dest_addr.sin6_scope_id = esp_netif_get_netif_impl_index(netif);
-            ESP_LOGI(TAG, "NAN interface index: %" PRIu32, dest_addr.sin6_scope_id);
-        }
-
-        inet_ntop(AF_INET6, &dest_addr.sin6_addr, addr_str, sizeof(addr_str));
-
         int sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_IPV6);
         if (sock < 0) {
             ESP_LOGE(TAG, "Unable to create socket: errno %d", errno);
@@ -267,8 +260,8 @@ static void udp_client_task(void *pvParameters)
 
         ESP_LOGI(TAG, "Socket created, sending to [%s]:%d", addr_str, s_dest_port);
 
+        /* Send/receive on the same socket, once per interval. */
         while (1) {
-
             int err = sendto(sock, payload, strlen(payload), 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr));
             if (err < 0) {
                 ESP_LOGE(TAG, "Error occurred during sending: errno %d", errno);
@@ -279,31 +272,27 @@ static void udp_client_task(void *pvParameters)
             struct sockaddr_in6 source_addr;
             socklen_t socklen = sizeof(source_addr);
             int len = recvfrom(sock, rx_buffer, sizeof(rx_buffer) - 1, 0, (struct sockaddr *)&source_addr, &socklen);
-
-            // Error occurred during receiving
             if (len < 0) {
                 ESP_LOGE(TAG, "recvfrom failed: errno %d", errno);
                 break;
             }
-            // Data received
-            else {
-                rx_buffer[len] = 0; // Null-terminate whatever we received and treat like a string
-                ESP_LOGI(TAG, "Received %d bytes from %s:", len, addr_str);
-                ESP_LOGI(TAG, "%s", rx_buffer);
-                if (strncmp(rx_buffer, "OK: ", 4) == 0) {
-                    ESP_LOGI(TAG, "Received expected message, reconnecting");
-                    break;
-                }
+
+            rx_buffer[len] = 0; // Null-terminate whatever we received and treat like a string
+            ESP_LOGI(TAG, "Received %d bytes from %s:", len, addr_str);
+            ESP_LOGI(TAG, "%s", rx_buffer);
+            if (strncmp(rx_buffer, "OK: ", 4) == 0) {
+                ESP_LOGI(TAG, "Received expected ack from server");
             }
 
+            /* Wait before the next transmission on this same socket. */
             vTaskDelay(2000 / portTICK_PERIOD_MS);
         }
 
-        if (sock != -1) {
-            ESP_LOGE(TAG, "Shutting down socket and restarting...");
-            shutdown(sock, 0);
-            close(sock);
-        }
+        /* Only reached on a send/receive error: rebuild the socket. */
+        ESP_LOGW(TAG, "Socket error, restarting connection...");
+        shutdown(sock, 0);
+        close(sock);
+        vTaskDelay(2000 / portTICK_PERIOD_MS);
     }
 
     vTaskDelete(NULL);

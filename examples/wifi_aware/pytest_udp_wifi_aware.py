@@ -47,4 +47,4 @@ def test_udp_wifi_aware(dut: Tuple[IdfDut, IdfDut]) -> None:
 
     # 4. Client receives the ack and recognizes it -> full round trip confirmed.
     client.expect(r'Received \d+ bytes', timeout=30)
-    client.expect('Received expected message, reconnecting', timeout=10)
+    client.expect('Received expected ack from server', timeout=10)

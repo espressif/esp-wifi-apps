@@ -28,6 +28,10 @@ extern "C" {
 #include "esp_netif_types.h"
 #include "lwip/inet.h"
 
+/* esp_netif ifkey of the default NAN interface. Stable across deinit/init,
+ * so look the netif up by this key rather than by its impl name. */
+#define WA_NETIF_KEY        "WIFI_NAN_DEF"
+
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
 #define WA_NDPE_SUPPORT     1
 #else
