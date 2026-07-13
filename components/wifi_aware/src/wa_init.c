@@ -49,7 +49,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
     ESP_LOGI(TAG, "Initializing Wi-Fi Aware service");
 
     /* Reuse an existing NAN netif if the application already created one */
-    s_nan_netif = esp_netif_get_handle_from_ifkey("WIFI_NAN_DEF");
+    s_nan_netif = esp_netif_get_handle_from_ifkey(WA_NETIF_KEY);
     if (s_nan_netif == NULL) {
         s_nan_netif = esp_netif_create_default_wifi_nan();
         if (s_nan_netif == NULL) {

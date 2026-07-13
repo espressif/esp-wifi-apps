@@ -227,15 +227,6 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
     }
 }
 
-static bool find_nan_netif(esp_netif_t *netif, void *ctx)
-{
-    char name[10];
-    if (esp_netif_get_netif_impl_name(netif, name) != ESP_OK || netif == NULL) {
-        return false;
-    }
-    return strcmp("na1", name) == 0;
-}
-
 static void udp_client_task(void *pvParameters)
 {
     char rx_buffer[128];
@@ -247,8 +238,7 @@ static void udp_client_task(void *pvParameters)
     dest_addr.sin6_family = AF_INET6;
     dest_addr.sin6_port = htons(s_dest_port);
 
-    char iface_name[10];
-    esp_netif_t *netif = esp_netif_find_if(find_nan_netif, iface_name);
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey(WA_NETIF_KEY);
     if (netif != NULL) {
         dest_addr.sin6_scope_id = esp_netif_get_netif_impl_index(netif);
         ESP_LOGI(TAG, "NAN interface index: %" PRIu32, dest_addr.sin6_scope_id);
