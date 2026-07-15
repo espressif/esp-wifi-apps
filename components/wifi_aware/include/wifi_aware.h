@@ -83,7 +83,10 @@ typedef enum {
 typedef struct {
     wa_trigger_t trigger;   /**< External trigger source (currently WA_TRIGGER_NONE only) */
     char *hostname;         /**< Device hostname (SRV target). Must be unique per device. Required for advertising. */
+#if WA_PAIRING_SUPPORTED
     bool use_nvs_for_caching; /**< Persist peer NIK/NPK to NVS across reboots (wifi_nan_sync_config_t) */
+    bool erase_old_creds;   /**< If true, erase saved NAN pairing credentials before starting NAN sync. */
+#endif
 } wa_init_config_t;
 
 #if WA_PAIRING_SUPPORTED
@@ -396,7 +399,7 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *ip6
 /**
  * @brief Advertise a service over NAN
  *
- * Hostname is taken from wifi_aware_init() config (or Kconfig default).
+ * Hostname is taken from the wifi_aware_init() config (NULL if unset).
  *
  * @param service_cfg Service configuration (instance name, type, proto, TXT records)
  * @param port Service port number for the NAN datapath

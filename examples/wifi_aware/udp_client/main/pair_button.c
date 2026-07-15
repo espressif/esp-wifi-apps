@@ -1,0 +1,84 @@
+/* BOOT button handling for the re-pair flow.
+ *
+ * Kept separate from both the UDP transport and the Wi-Fi Aware protocol code:
+ * it only calls into the example_wifi_aware.h API. Compiled only when
+ * EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE is enabled, since erasing cached
+ * credentials is meaningless without persistent storage.
+ */
+#include <stdint.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "iot_button.h"
+#include "button_gpio.h"
+#include "example_wifi_aware.h"
+#include "pair_button.h"
+
+#if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2
+#define BOOT_BUTTON_GPIO  0
+#elif CONFIG_IDF_TARGET_ESP32C5
+#define BOOT_BUTTON_GPIO  28
+#elif CONFIG_IDF_TARGET_ESP32C61
+#define BOOT_BUTTON_GPIO  9
+#else
+/* Fallback for other targets that use BOOT on GPIO0. */
+#define BOOT_BUTTON_GPIO  0
+#endif
+
+static const char *TAG = "pair_button";
+
+/* Request a re-pair on a dedicated task.
+ *
+ * iot_button invokes its callbacks from the esp_timer task. Tearing down NAN
+ * (example_wifi_aware_request_repair -> wifi_aware_deinit) there would block
+ * that high-priority task and deadlock the event/timer processing NAN depends
+ * on, so the work is deferred to a normal task. pvParameters carries the
+ * erase-credentials flag. */
+static void service_repair_task(void *pvParameters)
+{
+    bool erase_previous_pairing = (bool)(intptr_t)pvParameters;
+
+    /* Drop the current datapath; app_main's connect loop re-establishes it
+     * (re-pairing when erase is requested). Keeps NAN calls off the button code
+     * beyond this single request. */
+    example_wifi_aware_request_repair(erase_previous_pairing);
+
+    vTaskDelete(NULL);
+}
+
+static void button_single_click_cb(void *arg, void *data)
+{
+    (void)arg;
+    (void)data;
+    ESP_LOGI(TAG, "BOOT: single click -> restart service (keep creds)");
+    xTaskCreate(service_repair_task, "wa_repair", 4096, (void *)(intptr_t)false, 5, NULL);
+}
+
+static void button_long_press_cb(void *arg, void *data)
+{
+    (void)arg;
+    (void)data;
+    ESP_LOGI(TAG, "BOOT: long press -> re-pair");
+    xTaskCreate(service_repair_task, "wa_repair", 4096, (void *)(intptr_t)true, 5, NULL);
+}
+
+void pair_button_init(void)
+{
+    const button_config_t btn_cfg = {
+        .long_press_time  = 3000,
+        .short_press_time = 180,
+    };
+    const button_gpio_config_t gpio_cfg = {
+        .gpio_num     = BOOT_BUTTON_GPIO,
+        .active_level = 0,
+        .disable_pull = false,
+    };
+    button_handle_t btn = NULL;
+    ESP_ERROR_CHECK(iot_button_new_gpio_device(&btn_cfg, &gpio_cfg, &btn));
+    ESP_ERROR_CHECK(iot_button_register_cb(btn, BUTTON_SINGLE_CLICK,
+                                           NULL, button_single_click_cb, NULL));
+    ESP_ERROR_CHECK(iot_button_register_cb(btn, BUTTON_LONG_PRESS_START,
+                                           NULL, button_long_press_cb, NULL));
+    ESP_LOGI(TAG, "BOOT button ready on GPIO%d (single + long press)", BOOT_BUTTON_GPIO);
+}
