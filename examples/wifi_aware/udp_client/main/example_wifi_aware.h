@@ -26,8 +26,10 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
 /* Stop the active discovery and tear down Wi-Fi Aware. Idempotent. */
 esp_err_t example_wifi_aware_stop(void);
 
+#if CONFIG_ESP_WIFI_NAN_PAIRING
 /* Request a service restart from outside the connect loop (e.g. the BOOT
  * button): drops the current datapath so the caller's connect loop re-runs
  * example_wifi_aware_connect(). Pass true to erase cached pairing credentials on
  * the next start (long-press re-pair). */
 void example_wifi_aware_request_repair(bool erase_previous_pairing);
+#endif

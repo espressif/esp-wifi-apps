@@ -2,8 +2,7 @@ dependencies:
   wifi_aware:
     version: 0.0.1
     path: ../../../../components/wifi_aware
-  # Use Push buttons to re-pair in case persistent storage is used for Pairing credentials
   espressif/button:
     version: "^4.2.0"
     rules:
-      - if: "$CONFIG{ESP_WIFI_NAN_PAIRING} == True && $CONFIG{EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE} == True"
+      - if: "idf_version >=6.1"

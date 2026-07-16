@@ -102,7 +102,8 @@ void app_main(void)
     pair_button_init();
 #endif
 
-    /* Connect/run/reconnect loop: run the socket until */
+    /* Connect/run/reconnect loop: discover a peer, run the socket until the
+     * datapath drops, then rediscover and reconnect. */
     while (1) {
         ip6_addr_t peer_addr;
         uint16_t peer_port = 0;

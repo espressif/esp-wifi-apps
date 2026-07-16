@@ -27,6 +27,7 @@
 #endif
 
 static const char *TAG = "pair_button";
+static TaskHandle_t s_repair_task = NULL;
 
 /* Request a re-pair on a dedicated task.
  *
@@ -44,7 +45,22 @@ static void service_repair_task(void *pvParameters)
      * beyond this single request. */
     example_wifi_aware_request_repair(erase_previous_pairing);
 
+    s_repair_task = NULL;
     vTaskDelete(NULL);
+}
+
+static void schedule_repair(bool erase_previous_pairing)
+{
+    if (s_repair_task != NULL) {
+        ESP_LOGW(TAG, "Repair already in progress, ignoring button");
+        return;
+    }
+    if (xTaskCreate(service_repair_task, "wa_repair", 4096,
+                    (void *)(intptr_t)erase_previous_pairing, 5,
+                    &s_repair_task) != pdPASS) {
+        s_repair_task = NULL;
+        ESP_LOGE(TAG, "Failed to create repair task");
+    }
 }
 
 static void button_single_click_cb(void *arg, void *data)
@@ -52,7 +68,7 @@ static void button_single_click_cb(void *arg, void *data)
     (void)arg;
     (void)data;
     ESP_LOGI(TAG, "BOOT: single click -> restart service (keep creds)");
-    xTaskCreate(service_repair_task, "wa_repair", 4096, (void *)(intptr_t)false, 5, NULL);
+    schedule_repair(false);
 }
 
 static void button_long_press_cb(void *arg, void *data)
@@ -60,7 +76,7 @@ static void button_long_press_cb(void *arg, void *data)
     (void)arg;
     (void)data;
     ESP_LOGI(TAG, "BOOT: long press -> re-pair");
-    xTaskCreate(service_repair_task, "wa_repair", 4096, (void *)(intptr_t)true, 5, NULL);
+    schedule_repair(true);
 }
 
 void pair_button_init(void)

@@ -1,4 +1,4 @@
-# Deploy jobs for ESP-NSD
+# Deploy jobs for wifi-apps
 # Pushes to GitHub mirror
 
 push_to_github:

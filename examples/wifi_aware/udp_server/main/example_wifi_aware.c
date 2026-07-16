@@ -25,7 +25,7 @@ static void init_pairing_pin(void)
     s_pairing_pin = CONFIG_EXAMPLE_NAN_PAIRING_PIN;
 #else
     esp_fill_random(&s_pairing_pin, sizeof(s_pairing_pin));
-    return s_pairing_pin % (NAN_PAIRING_PINCODE_MAX + 1);
+    s_pairing_pin %= (NAN_PAIRING_PINCODE_MAX + 1);
 #endif
     ESP_LOGI(TAG, "************************************************");
     ESP_LOGI(TAG, "*                                              *");
@@ -103,7 +103,7 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
         .pairing_info = &pinfo,
 #endif
     };
-    esp_wifi_set_country_code("01", false);
+    esp_wifi_set_country_code("IN", false);
 #if CONFIG_ESP_WIFI_NAN_SECURITY
     wa_dp_security_cfg_t security = {
 #if CONFIG_ESP_WIFI_NAN_PAIRING

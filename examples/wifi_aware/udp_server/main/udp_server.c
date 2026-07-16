@@ -122,7 +122,7 @@ static void udp_server_task(void *pvParameters)
 
         if (sock != -1) {
             ESP_LOGE(TAG, "Shutting down socket and restarting...");
-            shutdown(sock, 0);
+            shutdown(sock, SHUT_RDWR);
             close(sock);
         }
     }

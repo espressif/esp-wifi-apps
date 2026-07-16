@@ -27,6 +27,7 @@
 #endif
 
 static const char *TAG = "pair_button";
+static TaskHandle_t s_restart_task = NULL;
 
 /* Restart the Wi-Fi Aware service on a dedicated task.
  *
@@ -49,7 +50,22 @@ static void service_restart_task(void *pvParameters)
                  erase_previous_pairing, esp_err_to_name(err));
     }
 
+    s_restart_task = NULL;
     vTaskDelete(NULL);
+}
+
+static void schedule_restart(bool erase_previous_pairing)
+{
+    if (s_restart_task != NULL) {
+        ESP_LOGW(TAG, "Restart already in progress, ignoring button");
+        return;
+    }
+    if (xTaskCreate(service_restart_task, "wa_restart", 4096,
+                    (void *)(intptr_t)erase_previous_pairing, 5,
+                    &s_restart_task) != pdPASS) {
+        s_restart_task = NULL;
+        ESP_LOGE(TAG, "Failed to create restart task");
+    }
 }
 
 static void button_single_click_cb(void *arg, void *data)
@@ -57,7 +73,7 @@ static void button_single_click_cb(void *arg, void *data)
     (void)arg;
     (void)data;
     ESP_LOGI(TAG, "BOOT: single click -> restart service (keep creds)");
-    xTaskCreate(service_restart_task, "wa_restart", 4096, (void *)(intptr_t)false, 5, NULL);
+    schedule_restart(false);
 }
 
 static void button_long_press_cb(void *arg, void *data)
@@ -65,7 +81,7 @@ static void button_long_press_cb(void *arg, void *data)
     (void)arg;
     (void)data;
     ESP_LOGI(TAG, "BOOT: long press -> re-pair");
-    xTaskCreate(service_restart_task, "wa_restart", 4096, (void *)(intptr_t)true, 5, NULL);
+    schedule_restart(true);
 }
 
 void pair_button_init(void)
