@@ -105,6 +105,10 @@ static wa_peer_record_t *s_ptr_records_head = NULL;
 static SemaphoreHandle_t s_ndp_confirm_sem = NULL;
 static volatile int s_ndp_confirm_status = -1;
 
+#ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
+static SemaphoreHandle_t s_got_ip6_sem = NULL;
+#endif
+
 /*
  * Per-service context.
  *
@@ -1305,14 +1309,34 @@ static void got_ip6_event_handler(void *arg, esp_event_base_t event_base,
     /* Check if this is for the NAN interface */
     if (evt->esp_netif == s_nan_netif) {
         /* The NAN netif's link-local IPv6 is a deterministic EUI-64 address
-         * assigned at interface start; log it for visibility. */
+         * assigned when the datapath brings the interface up; log it for
+         * visibility. */
         ESP_LOGI(TAG, "Got IPv6 address on NAN interface (index: %d): " IPV6STR,
                  evt->ip_index, IPV62STR(evt->ip6_info.ip));
+#ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
+        if (s_got_ip6_sem != NULL) {
+            xSemaphoreGive(s_got_ip6_sem);
+        }
+#endif
     }
 }
 
 void wa_sd_register_nan_handlers(void)
 {
+#ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
+    /* Create before registering GOT_IP6: NAN start (during wifi_aware_init)
+     * may assign the link-local immediately after handlers are registered. */
+    if (s_got_ip6_sem == NULL) {
+        s_got_ip6_sem = xSemaphoreCreateBinary();
+        if (s_got_ip6_sem == NULL) {
+            ESP_LOGE(TAG, "Failed to create GOT_IP6 semaphore");
+        }
+    } else {
+        /* Drop a stale signal from a previous init/session. */
+        xSemaphoreTake(s_got_ip6_sem, 0);
+    }
+#endif
+
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
                                      WIFI_EVENT_NAN_SVC_MATCH,
                                      &nan_svc_match_event_handler,
@@ -1369,12 +1393,19 @@ void wa_sd_cleanup_resources(void)
     }
     s_ptr_records_head = NULL;
 
-    /* Delete semaphore */
+    /* Delete semaphores */
     if (s_ndp_confirm_sem != NULL) {
         vSemaphoreDelete(s_ndp_confirm_sem);
         s_ndp_confirm_sem = NULL;
     }
     s_ndp_confirm_status = -1;
+
+#ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
+    if (s_got_ip6_sem != NULL) {
+        vSemaphoreDelete(s_got_ip6_sem);
+        s_got_ip6_sem = NULL;
+    }
+#endif
 
     /* Clear legacy peers tracking */
     memset(s_legacy_peers, 0, sizeof(s_legacy_peers));
@@ -1636,7 +1667,7 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
             return ESP_ERR_NO_MEM;
         }
     }
-    /* Drop any stale signal from a previous attempt. */
+    /* Drop any stale NDP signal from a previous attempt. */
     xSemaphoreTake(s_ndp_confirm_sem, 0);
     s_ndp_confirm_status = -1;
 
@@ -1657,9 +1688,9 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
 
     /*
      * Block until the NDP-confirm handler runs: it establishes the datapath
-     * and stores the peer IPv6/port that we return. The NAN interface's own
-     * link-local IPv6 is already valid by this point, so the confirm is the
-     * only thing the caller needs to wait on.
+     * and stores the peer IPv6/port that we return. With static ND6 entries
+     * (IDF 6.1+) the NAN interface's own link-local is already valid by this
+     * point; without them, wait for GOT_IP6 below.
      */
     if (xSemaphoreTake(s_ndp_confirm_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
         ESP_LOGW(TAG, "Timeout waiting for datapath confirm");
@@ -1670,6 +1701,18 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
         ESP_LOGE(TAG, "Datapath rejected by peer (status=%d)", s_ndp_confirm_status);
         return ESP_FAIL;
     }
+
+#ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
+    /* Without IPv6 static entries support (currently ESP-IDF 6.0 and older)
+     * link-local IPv6 generation (that generates IP_EVENT_GOT_IP6) happens
+     * after NDP Confirm. Wait for it before returning so that Datapath can
+     * start without socket errors */
+    if (s_got_ip6_sem == NULL ||
+            xSemaphoreTake(s_got_ip6_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        ESP_LOGW(TAG, "Timeout waiting for NAN IPv6 link-local");
+        return ESP_ERR_TIMEOUT;
+    }
+#endif
 
     ESP_LOGI(TAG, "Datapath ready");
 
