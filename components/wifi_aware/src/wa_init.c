@@ -85,7 +85,6 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             return ESP_FAIL;
         }
     }
-
     /* With no external trigger, bring up NAN directly here */
     if (trigger == WA_TRIGGER_NONE) {
         esp_err_t ret;
@@ -122,6 +121,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
         }
     }
 
+
 #if WA_COMPAT_MODE_SUPPORTED
     /* Set after NAN start: the driver reinitialises its NAN param block on
      * start, which would wipe a mode set earlier. Publish/subscribe haven't
@@ -133,6 +133,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
     }
     ESP_LOGI(TAG, "Compatibility mode set: %d", compat);
 #endif
+
 
     /* Register event handlers (implemented in wa_sd.c) */
     wa_sd_register_nan_handlers();

@@ -26,7 +26,16 @@ static const char *TAG = "wa_service";
 #define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_DEFAULT
 #endif
 
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+/* Android peers do not support NAN pairing: even with pairing support compiled
+ * in, Android compat mode must advertise passphrase-secured NDP — a PIN-pairing
+ * credential would reject the peer's PMKID at NDP setup. */
+#if CONFIG_ESP_WIFI_NAN_PAIRING && !CONFIG_EXAMPLE_WA_COMPAT_ANDROID
+#define EXAMPLE_PAIRING_FLOW_ENABLED 1
+#else
+#define EXAMPLE_PAIRING_FLOW_ENABLED 0
+#endif
+
+#if EXAMPLE_PAIRING_FLOW_ENABLED
 static uint32_t s_pairing_pin;
 
 static void init_pairing_pin(void)
@@ -73,7 +82,7 @@ static void bootstrap_indication_event_handler(void *arg, esp_event_base_t event
         ESP_LOGE(TAG, "Failed to set pairing credentials: %s", esp_err_to_name(err));
     }
 }
-#endif /* CONFIG_ESP_WIFI_NAN_PAIRING */
+#endif /* EXAMPLE_PAIRING_FLOW_ENABLED */
 
 esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
 {
@@ -94,7 +103,7 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
 
     ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: %s", CONFIG_EXAMPLE_INSTANCE_NAME);
 
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
                                                WA_EVENT_BOOTSTRAP_INDICATION,
                                                &bootstrap_indication_event_handler,
@@ -110,14 +119,14 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
         .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
         .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
         .pairing_info = &pinfo,
 #endif
     };
     esp_wifi_set_country_code("IN", false);
 #if CONFIG_ESP_WIFI_NAN_SECURITY
     wa_dp_security_cfg_t security = {
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
         .mode = WA_SEC_PIN_PAIRING,
         .pairing = {
             .caching_enabled = true,

@@ -38,6 +38,15 @@ static const char *TAG = "wa_service";
 #define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_DEFAULT
 #endif
 
+/* Android peers do not support NAN pairing: even with pairing support compiled
+ * in, Android compat mode must use passphrase-secured NDP — a PIN-pairing
+ * credential would fail PMKID validation at NDP setup. */
+#if CONFIG_ESP_WIFI_NAN_PAIRING && !CONFIG_EXAMPLE_WA_COMPAT_ANDROID
+#define EXAMPLE_PAIRING_FLOW_ENABLED 1
+#else
+#define EXAMPLE_PAIRING_FLOW_ENABLED 0
+#endif
+
 /* Instance name of the matched peer */
 static char s_discovered_instance[64] = {0};
 
@@ -65,7 +74,7 @@ static void signal_connect_result(esp_err_t status)
     }
 }
 
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
 /* true when discovery reports the peer is already paired (NIRA verified). */
 static bool s_already_paired = false;
 
@@ -152,7 +161,7 @@ static void pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     ESP_LOGI(TAG, "Pairing complete with " MACSTR ", ready to resolve datapath", MAC2STR(evt->peer_nmi));
     signal_connect_result(ESP_OK);
 }
-#endif /* CONFIG_ESP_WIFI_NAN_PAIRING */
+#endif /* EXAMPLE_PAIRING_FLOW_ENABLED */
 
 /* Invoked from the Wi-Fi event loop for each matched peer. Latches the peer's
  * identity and negotiated method, then either kicks off (non-blocking) pairing
@@ -174,7 +183,7 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
             if (current->instance_name) {
                 ESP_LOGI(TAG, "  Instance Name: %s", current->instance_name);
             }
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
             ESP_LOGI(TAG, "  Vendor: %s, Model: %s, PairingName: %s",
                      current->pairing_info.vendor_name,
                      current->pairing_info.model_name,
@@ -188,7 +197,7 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
          * advertise an instance name, fall back to its pairingName —
          * the stack resolves either form. */
         const char *name = records->instance_name;
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
         if ((name == NULL || name[0] == '\0') && records->pairing_info.pairing_name[0] != '\0') {
             name = records->pairing_info.pairing_name;
         }
@@ -199,13 +208,13 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
         }
 
         s_selected_method = records->selected_method;
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
         s_already_paired = records->already_paired;
 #endif
     }
 
     bool have_peer = (s_discovered_instance[0] != '\0');
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
     have_peer = have_peer || s_already_paired;
 #endif
     if (!have_peer) {
@@ -214,7 +223,7 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
         return;
     }
 
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
     if (s_discovered_instance[0] != '\0') {
         ESP_LOGI(TAG, "Matched service: %s", s_discovered_instance);
     }
@@ -267,7 +276,7 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
         }
     }
 
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
     init_pairing_pin();
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
                                                WA_EVENT_BOOTSTRAP_COMPLETED,
@@ -283,7 +292,7 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
      * (re-)discovery. */
     s_discovered_instance[0] = '\0';
     s_selected_method = WA_BOOTSTRAP_NONE;
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
     s_already_paired = false;
 #endif
     xSemaphoreTake(s_connect_sem, 0);
@@ -302,7 +311,7 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
     };
 #if CONFIG_ESP_WIFI_NAN_SECURITY
     wa_dp_security_cfg_t security = {
-#if CONFIG_ESP_WIFI_NAN_PAIRING
+#if EXAMPLE_PAIRING_FLOW_ENABLED
         .mode = WA_SEC_PIN_PAIRING,
         .pairing = {
             .caching_enabled = true,
@@ -387,6 +396,9 @@ esp_err_t example_wifi_aware_stop(void)
     return ret;
 }
 
+/* Guarded by the raw pairing config (not EXAMPLE_PAIRING_FLOW_ENABLED): pair_button.c
+ * links against this whenever pairing is compiled in, including Android-compat
+ * builds, where the button still restarts the service (nothing to re-pair). */
 #if CONFIG_ESP_WIFI_NAN_PAIRING
 void example_wifi_aware_request_pairing(void)
 {
