@@ -23,6 +23,7 @@
 /* Shared state (defined in wa_init.c, used in wa_sd.c) */
 extern esp_netif_t *s_nan_netif;
 extern const char *s_config_hostname;
+extern wa_compat_mode_t s_compat_mode;
 
 /* Serialize access to the peer-record list (app APIs vs Wi-Fi event handlers).
  * Do not call blocking Wi-Fi APIs while holding this lock. */

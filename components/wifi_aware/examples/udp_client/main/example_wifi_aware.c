@@ -30,6 +30,14 @@ static const char *TAG = "wa_service";
 #define EXAMPLE_WA_DISCOVERY_TIMEOUT_S   10
 #define EXAMPLE_WA_PAIRING_MARGIN_MS     15000
 
+#if CONFIG_EXAMPLE_WA_COMPAT_ANDROID
+#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_ANDROID
+#elif CONFIG_EXAMPLE_WA_COMPAT_IOS
+#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_IOS
+#else
+#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_DEFAULT
+#endif
+
 /* Instance name of the matched peer */
 static char s_discovered_instance[64] = {0};
 
@@ -236,6 +244,7 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
         .hostname = NULL,
+        .compat_mode = EXAMPLE_WA_COMPAT_MODE,
 #if WA_PAIRING_SUPPORTED
         .erase_old_creds = erase_old,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE

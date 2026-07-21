@@ -20,6 +20,26 @@ menu "Example Configuration"
         help
             Pairing alias advertised to peers (max 15 characters).
 
+    choice EXAMPLE_WA_COMPAT_MODE
+        prompt "Peer platform compatibility"
+        default EXAMPLE_WA_COMPAT_DEFAULT
+        help
+            Target peer OS for Wi-Fi Aware interop. Android peers require the
+            GSP bit in the Service Descriptor Attribute; select Android when
+            the peer is an Android device. Android does not support NAN
+            pairing — also disable ESP_WIFI_NAN_PAIRING (Component config →
+            Wi-Fi) so the example uses passphrase-secured NDP instead.
+
+        config EXAMPLE_WA_COMPAT_DEFAULT
+            bool "Default (ESP peers)"
+
+        config EXAMPLE_WA_COMPAT_IOS
+            bool "iOS"
+
+        config EXAMPLE_WA_COMPAT_ANDROID
+            bool "Android"
+    endchoice
+
     config EXAMPLE_PORT
         int "Port"
         range 0 65535

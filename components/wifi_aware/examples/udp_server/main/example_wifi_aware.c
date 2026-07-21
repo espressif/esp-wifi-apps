@@ -18,6 +18,14 @@
 
 static const char *TAG = "wa_service";
 
+#if CONFIG_EXAMPLE_WA_COMPAT_ANDROID
+#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_ANDROID
+#elif CONFIG_EXAMPLE_WA_COMPAT_IOS
+#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_IOS
+#else
+#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_DEFAULT
+#endif
+
 #if CONFIG_ESP_WIFI_NAN_PAIRING
 static uint32_t s_pairing_pin;
 
@@ -72,6 +80,7 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
         .hostname = s_hostname,
+        .compat_mode = EXAMPLE_WA_COMPAT_MODE,
 #if WA_PAIRING_SUPPORTED
         .erase_old_creds = erase_previous_pairing,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE

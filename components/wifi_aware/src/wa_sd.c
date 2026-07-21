@@ -1554,9 +1554,12 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
     /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
      * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
      * Actual key exchange is gated on the peer also advertising support in its
-     * CSIA. */
-    sec_params.group_data_prot = 1;
-    sec_params.group_mgmt_prot = 1;
+     * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
+     * advertise them in Android compat mode. */
+    if (s_compat_mode != WA_COMPAT_ANDROID) {
+        sec_params.group_data_prot = 1;
+        sec_params.group_mgmt_prot = 1;
+    }
 #if WA_PAIRING_SUPPORTED
     wifi_nan_pairing_cfg_t pairing_cfg = {0};
 #endif
@@ -1913,9 +1916,13 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
     ESP_LOGI(TAG, "Starting advertisement: host=%s, instance=%s, service=%s.%s, port=%u, timeout=%lu s",
              hostname, instance_name, service_type, proto_str, port, timeout);
 
-    /* Configure NAN publish parameters */
+    /* Configure NAN publish parameters. Android subscribers default to passive
+     * subscribe (they never transmit queries), so Android compat mode must
+     * broadcast unsolicited publish SDFs in every DW; solicited-only would
+     * leave both sides silent. */
     wifi_nan_publish_cfg_t publish_cfg = {
-        .type = NAN_PUBLISH_SOLICITED,
+        .type = (s_compat_mode == WA_COMPAT_ANDROID) ? NAN_PUBLISH_UNSOLICITED
+                                                     : NAN_PUBLISH_SOLICITED,
         .datapath_reqd = 1,
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
         .ndp_resp_needed = 1,
@@ -1931,9 +1938,12 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
     /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
      * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
      * Actual key exchange is gated on the peer also advertising support in its
-     * CSIA. */
-    sec_params.group_data_prot = 1;
-    sec_params.group_mgmt_prot = 1;
+     * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
+     * advertise them in Android compat mode. */
+    if (s_compat_mode != WA_COMPAT_ANDROID) {
+        sec_params.group_data_prot = 1;
+        sec_params.group_mgmt_prot = 1;
+    }
 #if WA_PAIRING_SUPPORTED
     wifi_nan_pairing_cfg_t pairing_cfg = {0};
 #endif
