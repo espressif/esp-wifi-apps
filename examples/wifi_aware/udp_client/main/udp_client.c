@@ -109,8 +109,16 @@ void app_main(void)
         uint16_t peer_port = 0;
         uint32_t netif_index = 0;
 
+#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+        /* A long BOOT press asks for a re-pair with erased credentials; the
+         * button owns that intent, the connect loop just consumes it. */
+        const bool erase = pair_button_consume_erase_request();
+#else
+        const bool erase = false;
+#endif
+
         ESP_LOGI(TAG, "Starting Wi-Fi Aware discovery");
-        esp_err_t err = example_wifi_aware_connect(&peer_addr, &peer_port, &netif_index);
+        esp_err_t err = example_wifi_aware_connect(&peer_addr, &peer_port, &netif_index, erase);
         if (err == ESP_OK) {
             udp_client_run(&peer_addr, peer_port, netif_index);
         } else {

@@ -19,9 +19,13 @@
  *
  * Must be called from a normal task (e.g. app_main), never an event handler,
  * because it blocks on the datapath confirm. Tears down any previous session
- * on entry, so it can be called in a loop to reconnect without a manual stop. */
+ * on entry, so it can be called in a loop to reconnect without a manual stop.
+ *
+ * erase is true to erase cached pairing credentials before starting (a long
+ * BOOT press re-pair); ignored when NAN pairing or persistent storage is not
+ * built in. */
 esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
-                                     uint32_t *out_netif_index);
+                                     uint32_t *out_netif_index, bool erase);
 
 /* Stop the active discovery and tear down Wi-Fi Aware. Idempotent. */
 esp_err_t example_wifi_aware_stop(void);
@@ -29,7 +33,7 @@ esp_err_t example_wifi_aware_stop(void);
 #if CONFIG_ESP_WIFI_NAN_PAIRING
 /* Request a service restart from outside the connect loop (e.g. the BOOT
  * button): drops the current datapath so the caller's connect loop re-runs
- * example_wifi_aware_connect(). Pass true to erase cached pairing credentials on
- * the next start (long-press re-pair). */
-void example_wifi_aware_request_repair(bool erase_previous_pairing);
+ * example_wifi_aware_connect(). The erase intent (long-press re-pair) is owned
+ * by the button module and read via pair_button_consume_erase_request(). */
+void example_wifi_aware_request_pairing(void);
 #endif

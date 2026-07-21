@@ -1393,17 +1393,21 @@ void wa_sd_cleanup_resources(void)
     }
     s_ptr_records_head = NULL;
 
-    /* Delete semaphores */
-    if (s_ndp_confirm_sem != NULL) {
-        vSemaphoreDelete(s_ndp_confirm_sem);
-        s_ndp_confirm_sem = NULL;
-    }
+    /* Keep the NDP-confirm and GOT_IP6 semaphores alive across deinit/init.
+     * A connect attempt may still be blocked on one of them when the BOOT
+     * button triggers teardown; the 5 s timeout in wifi_aware_request_connection()
+     * then unblocks it. Deleting the semaphore here would free it under a
+     * waiter (use-after-free), so instead just drop any stale signal. The
+     * semaphores are lazily created once and drained again at the start of the
+     * next attempt, so keeping them costs only a couple of static semaphores. */
     s_ndp_confirm_status = -1;
+    if (s_ndp_confirm_sem != NULL) {
+        xSemaphoreTake(s_ndp_confirm_sem, 0);
+    }
 
 #ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
     if (s_got_ip6_sem != NULL) {
-        vSemaphoreDelete(s_got_ip6_sem);
-        s_got_ip6_sem = NULL;
+        xSemaphoreTake(s_got_ip6_sem, 0);
     }
 #endif
 

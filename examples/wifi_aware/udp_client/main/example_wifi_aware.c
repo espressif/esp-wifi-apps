@@ -21,6 +21,13 @@
 
 static const char *TAG = "wa_service";
 
+/* Bound the blocking example_wifi_aware_connect() wait so the client doesn't
+ * hang forever when no publisher responds. Discovery itself is bounded by the
+ * subscribe TTL (EXAMPLE_WA_DISCOVERY_TIMEOUT_S); the margin covers the
+ * bootstrap + PASN pairing handshake that follows a successful match. */
+#define EXAMPLE_WA_DISCOVERY_TIMEOUT_S   10
+#define EXAMPLE_WA_PAIRING_MARGIN_MS     15000
+
 /* Instance name of the matched peer */
 static char s_discovered_instance[64] = {0};
 
@@ -37,12 +44,6 @@ static volatile esp_err_t s_connect_status = ESP_FAIL;
 /* True once wifi_aware_init() has succeeded, so example_wifi_aware_stop() can be
  * called idempotently (both the connect loop and the BOOT button may call it). */
 static bool s_wa_running = false;
-
-#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
-/* Set by the BOOT button (example_wifi_aware_request_repair); consumed by the
- * next example_wifi_aware_connect() to erase cached pairing credentials. */
-static bool s_pending_erase = false;
-#endif
 
 /* Latch the connect result and wake a blocked example_wifi_aware_connect(). Safe
  * to call from event-handler context: it only signals a semaphore. */
@@ -218,18 +219,17 @@ static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
 }
 
 esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
-                                     uint32_t *out_netif_index)
+                                     uint32_t *out_netif_index, bool erase)
 {
     /* Self-clean: a previous session may still be initialised (a failed connect
      * or a datapath that just dropped), so tear it down and re-init NAN fresh.
      * Idempotent, so the first call is a no-op. */
     example_wifi_aware_stop();
 
-#if WA_PAIRING_SUPPORTED && CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
-    const bool erase_old = s_pending_erase;
-    s_pending_erase = false;
-#elif WA_PAIRING_SUPPORTED
-    const bool erase_old = false;
+#if WA_PAIRING_SUPPORTED
+    const bool erase_old = erase;
+#else
+    (void)erase;
 #endif
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
@@ -285,7 +285,7 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
         .proto = WA_PROTO_UDP,
     };
     const wa_match_cfg_t match = {
-        .timeout = 10,
+        .timeout = EXAMPLE_WA_DISCOVERY_TIMEOUT_S,
         .callback = wifi_aware_discovery_callback,
         .stop_on_first_match = true,
     };
@@ -312,8 +312,16 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
 
     /* Discovery/pairing run asynchronously via the event handlers above; block
      * here (this is a normal task, not the event loop) until they signal the
-     * peer is ready to resolve or the attempt has failed. */
-    xSemaphoreTake(s_connect_sem, portMAX_DELAY);
+     * peer is ready to resolve or the attempt has failed. The wait is bounded
+     * so the client gives up instead of hanging forever when no publisher
+     * responds. */
+    const TickType_t connect_wait_ticks =
+        pdMS_TO_TICKS((EXAMPLE_WA_DISCOVERY_TIMEOUT_S * 1000) + EXAMPLE_WA_PAIRING_MARGIN_MS);
+    if (xSemaphoreTake(s_connect_sem, connect_wait_ticks) != pdTRUE) {
+        ESP_LOGE(TAG, "Discovery/pairing timed out after %u s + %u ms",
+                 EXAMPLE_WA_DISCOVERY_TIMEOUT_S, EXAMPLE_WA_PAIRING_MARGIN_MS);
+        return ESP_ERR_TIMEOUT;
+    }
     if (s_connect_status != ESP_OK) {
         ESP_LOGE(TAG, "Discovery/pairing failed: %s", esp_err_to_name(s_connect_status));
         return s_connect_status;
@@ -369,17 +377,19 @@ esp_err_t example_wifi_aware_stop(void)
 }
 
 #if CONFIG_ESP_WIFI_NAN_PAIRING
-void example_wifi_aware_request_repair(bool erase_previous_pairing)
+void example_wifi_aware_request_pairing(void)
 {
-#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
-    s_pending_erase = erase_previous_pairing;
-#else
-    (void)erase_previous_pairing;
-#endif
     /* Unblock a connect that may be mid-flight, then drop NAN. Tearing down the
      * datapath makes the running socket error out so the app's connect loop
      * calls example_wifi_aware_connect() again and re-establishes (re-pairing if
-     * requested). */
+     * requested).
+     *
+     * signal_connect_result() only reaches the discovery/pairing wait
+     * (s_connect_sem). Once pairing is confirmed, app_main may be blocked inside
+     * wifi_aware_request_connection() on wa_sd's internal NDP-confirm semaphore,
+     * which that signal does not reach. The 5 s timeout in
+     * wifi_aware_request_connection() unblocks it (on a semaphore that
+     * wa_sd_cleanup_resources() now leaves alive), so the connect loop retries. */
     signal_connect_result(ESP_ERR_INVALID_STATE);
     example_wifi_aware_stop();
 }

@@ -27,39 +27,53 @@
 #endif
 
 static const char *TAG = "pair_button";
-static TaskHandle_t s_repair_task = NULL;
+static TaskHandle_t s_pairing_task = NULL;
+
+/* Erase intent raised by a long press and consumed by the connect loop via
+ * pair_button_consume_erase_request(). Set from the button/pairing task and
+ * read+cleared by app_main, so it is a single-producer/single-consumer flag. */
+static volatile bool s_pending_erase = false;
+
+bool pair_button_consume_erase_request(void)
+{
+    bool erase = s_pending_erase;
+    s_pending_erase = false;
+    return erase;
+}
 
 /* Request a re-pair on a dedicated task.
  *
  * iot_button invokes its callbacks from the esp_timer task. Tearing down NAN
- * (example_wifi_aware_request_repair -> wifi_aware_deinit) there would block
+ * (example_wifi_aware_request_pairing -> wifi_aware_deinit) there would block
  * that high-priority task and deadlock the event/timer processing NAN depends
  * on, so the work is deferred to a normal task. pvParameters carries the
  * erase-credentials flag. */
-static void service_repair_task(void *pvParameters)
+static void service_pairing_task(void *pvParameters)
 {
     bool erase_previous_pairing = (bool)(intptr_t)pvParameters;
 
-    /* Drop the current datapath; app_main's connect loop re-establishes it
-     * (re-pairing when erase is requested). Keeps NAN calls off the button code
-     * beyond this single request. */
-    example_wifi_aware_request_repair(erase_previous_pairing);
+    /* Latch the erase intent for the connect loop to consume on its next
+     * iteration, then drop the current datapath; app_main's connect loop
+     * re-establishes it (re-pairing when erase is requested). Keeps NAN calls
+     * off the button code beyond this single request. */
+    s_pending_erase = erase_previous_pairing;
+    example_wifi_aware_request_pairing();
 
-    s_repair_task = NULL;
+    s_pairing_task = NULL;
     vTaskDelete(NULL);
 }
 
-static void schedule_repair(bool erase_previous_pairing)
+static void schedule_pairing(bool erase_previous_pairing)
 {
-    if (s_repair_task != NULL) {
-        ESP_LOGW(TAG, "Repair already in progress, ignoring button");
+    if (s_pairing_task != NULL) {
+        ESP_LOGW(TAG, "Pairing already in progress, ignoring button");
         return;
     }
-    if (xTaskCreate(service_repair_task, "wa_repair", 4096,
+    if (xTaskCreate(service_pairing_task, "wa_pairing", 4096,
                     (void *)(intptr_t)erase_previous_pairing, 5,
-                    &s_repair_task) != pdPASS) {
-        s_repair_task = NULL;
-        ESP_LOGE(TAG, "Failed to create repair task");
+                    &s_pairing_task) != pdPASS) {
+        s_pairing_task = NULL;
+        ESP_LOGE(TAG, "Failed to create pairing task");
     }
 }
 
@@ -68,7 +82,7 @@ static void button_single_click_cb(void *arg, void *data)
     (void)arg;
     (void)data;
     ESP_LOGI(TAG, "BOOT: single click -> restart service (keep creds)");
-    schedule_repair(false);
+    schedule_pairing(false);
 }
 
 static void button_long_press_cb(void *arg, void *data)
@@ -76,7 +90,7 @@ static void button_long_press_cb(void *arg, void *data)
     (void)arg;
     (void)data;
     ESP_LOGI(TAG, "BOOT: long press -> re-pair");
-    schedule_repair(true);
+    schedule_pairing(true);
 }
 
 void pair_button_init(void)

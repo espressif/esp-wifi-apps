@@ -18,6 +18,7 @@
 #include "nvs_flash.h"
 #include "esp_netif.h"
 #include "example_wifi_aware.h"
+#include "wifi_aware.h"
 #if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
 #include "pair_button.h"
 #endif
@@ -37,7 +38,8 @@ static void udp_server_task(void *pvParameters);
 /* NAN interface index, taken from the GOT_IP6 event's netif. Replies go to the
  * peer's link-local address, which lwip can only route with the matching
  * scope/zone (sin6_scope_id) set on the destination sockaddr. Sourcing it from
- * the event keeps this file free of the Wi-Fi Aware netif lookup. */
+ * the event avoids a Wi-Fi Aware netif lookup for the scope id; the handler
+ * below still validates the event's netif is the NAN interface. */
 static uint32_t s_dest_scope_id;
 
 /* Start the UDP server once an IPv6 address has been assigned over the NDP
@@ -49,6 +51,14 @@ static void got_ip6_handler(void *arg, esp_event_base_t event_base,
     static bool s_server_started = false;
 
     ip_event_got_ip6_t *event = (ip_event_got_ip6_t *)event_data;
+
+    /* GOT_IP6 fires for every netif; only act on the NAN datapath interface so
+     * an address from another interface (e.g. Wi-Fi STA) neither starts the
+     * server nor captures the wrong scope id. */
+    if (event->esp_netif != esp_netif_get_handle_from_ifkey(WA_NETIF_KEY)) {
+        return;
+    }
+
     s_dest_scope_id = esp_netif_get_netif_impl_index(event->esp_netif);
 
     if (s_server_started) {
