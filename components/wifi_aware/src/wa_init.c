@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -25,10 +25,16 @@ wa_pending_pairing_t s_pending_pairing;
 esp_err_t wifi_aware_init(const wa_init_config_t *config)
 {
     wa_trigger_t trigger = WA_TRIGGER_NONE;
+#if WA_PAIRING_SUPPORTED
+    bool erase_old_creds = false;
+#endif
 
     if (config != NULL) {
         s_config_hostname = config->hostname;
         trigger = config->trigger;
+#if WA_PAIRING_SUPPORTED
+        erase_old_creds = config->erase_old_creds;
+#endif
     } else {
         s_config_hostname = NULL;
     }
@@ -69,6 +75,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             wifi_nan_sync_config_t nan_cfg = WIFI_NAN_SYNC_CONFIG_DEFAULT();
 #if WA_PAIRING_SUPPORTED
             nan_cfg.use_nvs_for_caching = (config != NULL) ? config->use_nvs_for_caching : false;
+            nan_cfg.reset_current_nvs_creds = erase_old_creds;
 #endif
 #if WA_GROUP_MGMT_PROT_SUPPORTED && WA_SECURE_NDP_SUPPORTED
             nan_cfg.group_mgmt_prot = true;   /* device-global IGTKSA/BIGTKSA (Beacon + multicast-SDF BIP) */

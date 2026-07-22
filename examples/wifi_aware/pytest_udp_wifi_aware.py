@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: CC0-1.0
 """Hardware-in-the-loop test for the Wi-Fi Aware (NAN) UDP examples.
 
@@ -37,7 +38,7 @@ def test_udp_wifi_aware(dut: Tuple[IdfDut, IdfDut]) -> None:
 
     # 2. Client discovers, pairs, and resolves the service.
     client.expect('Service discovery completed', timeout=60)
-    client.expect('Service resolved successfully', timeout=60)
+    client.expect('Datapath ready', timeout=60)
     client.expect('Socket created, sending to', timeout=30)
     client.expect('Message sent', timeout=30)
 

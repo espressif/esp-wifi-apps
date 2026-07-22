@@ -57,4 +57,13 @@ menu "Example Configuration"
         help
             6-digit PIN used for NAN pairing when static PIN mode is selected.
 
+    config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+        bool "Persist NAN pairing credentials to NVS"
+        depends on ESP_WIFI_NAN_PAIRING
+        default y
+        help
+            Cache peer NIK/NPK to NVS so pairing survives a reboot. Also enables
+            the BOOT-button re-pair trigger (long press erases creds, single
+            press restarts the service).
+
 endmenu

@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: CC0-1.0
 """pytest hooks for Wi-Fi Aware target tests.
 
