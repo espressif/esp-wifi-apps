@@ -1,4 +1,4 @@
-/* BSD Socket API Example - UDP Server with NSD
+/* BSD Socket API Example - UDP Server with NAN
 
    This example code is in the Public Domain (or CC0 licensed, at your option.)
 
@@ -35,16 +35,12 @@ static const char *TAG = "udp_server";
 
 static void udp_server_task(void *pvParameters);
 
-/* NAN interface index, taken from the GOT_IP6 event's netif. Replies go to the
- * peer's link-local address, which lwip can only route with the matching
- * scope/zone (sin6_scope_id) set on the destination sockaddr. Sourcing it from
- * the event avoids a Wi-Fi Aware netif lookup for the scope id; the handler
- * below still validates the event's netif is the NAN interface. */
+/* NAN interface index from GOT_IP6, used as sin6_scope_id so lwip can route
+ * replies to the peer's link-local address. */
 static uint32_t s_dest_scope_id;
 
-/* Start the UDP server once an IPv6 address has been assigned over the NDP
- * datapath. GOT_IP6 can fire more than once, so guard against starting the
- * task multiple times. */
+/* Start the UDP server once IPv6 is up on the NDP datapath; guard against
+ * GOT_IP6 firing more than once. */
 static void got_ip6_handler(void *arg, esp_event_base_t event_base,
                             int32_t event_id, void *event_data)
 {
@@ -52,9 +48,7 @@ static void got_ip6_handler(void *arg, esp_event_base_t event_base,
 
     ip_event_got_ip6_t *event = (ip_event_got_ip6_t *)event_data;
 
-    /* GOT_IP6 fires for every netif; only act on the NAN datapath interface so
-     * an address from another interface (e.g. Wi-Fi STA) neither starts the
-     * server nor captures the wrong scope id. */
+    /* Only act on the NAN datapath interface; ignore GOT_IP6 from other netifs. */
     if (event->esp_netif != esp_netif_get_handle_from_ifkey(WA_NETIF_KEY)) {
         return;
     }
@@ -119,7 +113,6 @@ static void udp_server_task(void *pvParameters)
             ESP_LOGI(TAG, "Received %d bytes from %s:", len, addr_str);
             ESP_LOGI(TAG, "%s", rx_buffer);
 
-            /* Reply with an "OK: " */
             source_addr.sin6_scope_id = s_dest_scope_id;
             int tx_len = snprintf(tx_buffer, sizeof(tx_buffer), "OK: %s", rx_buffer);
             err = sendto(sock, tx_buffer, tx_len, 0,

@@ -1,10 +1,5 @@
-/* BOOT button handling for the re-pair flow.
- *
- * Kept separate from both the UDP transport and the Wi-Fi Aware protocol code:
- * it only calls into the example_wifi_aware.h API. Compiled only when
- * EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE is enabled, since erasing cached
- * credentials is meaningless without persistent storage.
- */
+/* BOOT button handling for the re-pair flow. Only calls example_wifi_aware.h;
+ * compiled only when EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE is enabled. */
 #include <stdint.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -29,19 +24,13 @@
 static const char *TAG = "pair_button";
 static TaskHandle_t s_restart_task = NULL;
 
-/* Restart the Wi-Fi Aware service on a dedicated task.
- *
- * iot_button invokes its callbacks from the esp_timer task. Tearing down and
- * re-starting NAN there blocks that high-priority task and deadlocks the
- * event/timer processing that NAN start itself depends on, so the work must be
- * deferred to a normal task. pvParameters carries the erase-credentials flag. */
+/* Restart Wi-Fi Aware on a dedicated task: iot_button callbacks run on the
+ * esp_timer task, which NAN start/deinit would deadlock. arg = erase flag. */
 static void service_restart_task(void *pvParameters)
 {
     bool erase_previous_pairing = (bool)(intptr_t)pvParameters;
 
-    /* example_wifi_aware_stop() also deinitialises Wi-Fi Aware, so this task only
-     * sequences the stop/start and keeps NAN protocol calls out of the button
-     * code. */
+    /* stop() also deinitialises Wi-Fi Aware; this task just sequences stop/start. */
     example_wifi_aware_stop();
 
     esp_err_t err = example_wifi_aware_start(erase_previous_pairing);

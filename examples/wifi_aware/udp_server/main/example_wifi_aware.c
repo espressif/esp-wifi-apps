@@ -1,9 +1,5 @@
 /* Wi-Fi Aware (NAN) advertisement and pairing for the UDP server example.
- *
- * All NAN protocol handling — service advertisement, PIN generation and
- * bootstrap/pairing responses — lives here. The transport layer
- * (udp_server.c) never touches the Wi-Fi Aware API directly.
- */
+ * Keeps all NAN protocol handling out of udp_server.c. */
 #include <string.h>
 #include "esp_log.h"
 #include "esp_random.h"
@@ -137,9 +133,7 @@ esp_err_t example_wifi_aware_stop(void)
         ESP_LOGW(TAG, "Failed to stop service advertisement: %s", esp_err_to_name(ret));
     }
 
-    /* Tear down Wi-Fi Aware itself so a subsequent example_wifi_aware_start()
-     * re-initialises NAN from a clean state. Keeps all NAN lifecycle handling
-     * inside the service layer. */
+    /* Tear down Wi-Fi Aware so a later start() re-inits NAN from a clean state. */
     esp_err_t deinit_ret = wifi_aware_deinit();
     if (deinit_ret != ESP_OK) {
         ESP_LOGW(TAG, "wifi_aware_deinit failed: %s", esp_err_to_name(deinit_ret));

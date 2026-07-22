@@ -1,4 +1,4 @@
-/* BSD Socket API Example - UDP Client with NSD
+/* BSD Socket API Example - UDP Client with NAN
 
    This example code is in the Public Domain (or CC0 licensed, at your option.)
 
@@ -73,7 +73,7 @@ static void udp_client_run(const ip6_addr_t *addr, uint16_t port, uint32_t scope
             break;
         }
 
-        rx_buffer[len] = 0; // Null-terminate whatever we received and treat like a string
+        rx_buffer[len] = 0; // Null-terminate the received payload
         ESP_LOGI(TAG, "Received %d bytes from %s:", len, addr_str);
         ESP_LOGI(TAG, "%s", rx_buffer);
         if (strncmp(rx_buffer, "OK: ", 4) == 0) {

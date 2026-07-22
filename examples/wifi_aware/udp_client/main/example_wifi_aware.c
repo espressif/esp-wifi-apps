@@ -21,10 +21,6 @@
 
 static const char *TAG = "wa_service";
 
-/* Bound the blocking example_wifi_aware_connect() wait so the client doesn't
- * hang forever when no publisher responds. Discovery itself is bounded by the
- * subscribe TTL (EXAMPLE_WA_DISCOVERY_TIMEOUT_S); the margin covers the
- * bootstrap + PASN pairing handshake that follows a successful match. */
 #define EXAMPLE_WA_DISCOVERY_TIMEOUT_S   10
 #define EXAMPLE_WA_PAIRING_MARGIN_MS     15000
 
