@@ -24,6 +24,11 @@
 extern esp_netif_t *s_nan_netif;
 extern const char *s_config_hostname;
 
+/* Serialize access to the peer-record list (app APIs vs Wi-Fi event handlers).
+ * Do not call blocking Wi-Fi APIs while holding this lock. */
+void wa_sd_lock_peers(void);
+void wa_sd_unlock_peers(void);
+
 /* Called from wifi_aware_init() after NAN is started */
 void wa_sd_register_nan_handlers(void);
 
@@ -89,6 +94,7 @@ typedef struct wa_peer_record {
     uint8_t subscribe_id;
     uint8_t ndp_id;
     uint8_t nmi_addr[ETH_ALEN];
+    uint8_t ndi_addr[ETH_ALEN];   /* Peer's NDI; valid when ndp_id != 0 */
     ip6_addr_t ipv6_addr;
     uint16_t port;
     char hostname[64];
@@ -97,9 +103,9 @@ typedef struct wa_peer_record {
 } wa_peer_record_t;
 
 #if WA_PAIRING_SUPPORTED
-/* Find a peer record by NMI (used by wa_pairing.c) */
+/* Find a peer record by NMI (used by wa_pairing.c). Caller must hold wa_sd_lock_peers(). */
 wa_peer_record_t *wa_sd_find_peer_by_nmi(const uint8_t peer_nmi[ETH_ALEN]);
 #endif
 
-/* Find a peer record by instance name (used by wa_pairing.c) */
+/* Find a peer record by instance name (used by wa_pairing.c). Caller must hold wa_sd_lock_peers(). */
 wa_peer_record_t *wa_sd_find_peer_by_name(const char *instance_name);

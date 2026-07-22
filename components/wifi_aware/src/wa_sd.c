@@ -25,6 +25,37 @@
 
 static const char *TAG = "wifi_aware";
 
+/* Protects s_ptr_records_head and per-record NDP fields against races between
+ * Wi-Fi event handlers and wifi_aware_* APIs running in app tasks. */
+static SemaphoreHandle_t s_peer_lock;
+
+void wa_sd_lock_peers(void)
+{
+    if (s_peer_lock != NULL) {
+        xSemaphoreTakeRecursive(s_peer_lock, portMAX_DELAY);
+    }
+}
+
+void wa_sd_unlock_peers(void)
+{
+    if (s_peer_lock != NULL) {
+        xSemaphoreGiveRecursive(s_peer_lock);
+    }
+}
+
+static esp_err_t wa_peer_lock_ensure(void)
+{
+    if (s_peer_lock != NULL) {
+        return ESP_OK;
+    }
+    s_peer_lock = xSemaphoreCreateRecursiveMutex();
+    if (s_peer_lock == NULL) {
+        ESP_LOGE(TAG, "Failed to create peer-record lock");
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
 /* Documented length limits (see wifi_aware.h) */
 #define WA_INSTANCE_NAME_MAX_LEN    63
 #define WA_SERVICE_TYPE_MAX_LEN     15
@@ -539,12 +570,14 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
     memcpy(record->nmi_addr, nmi, 6);
 
     /* Add to the head of the doubly linked list */
+    wa_sd_lock_peers();
     record->prev = NULL;
     record->next = s_ptr_records_head;
     if (s_ptr_records_head != NULL) {
         s_ptr_records_head->prev = record;
     }
     s_ptr_records_head = record;
+    wa_sd_unlock_peers();
 
 #if WA_PAIRING_SUPPORTED
     ESP_LOGI(TAG, "Added PTR record: service=%s, instance=%s, publish_id=%u, subscribe_id=%u, ndpe=%d, already_paired=%d",
@@ -882,10 +915,13 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
          * wa_sd_add_paired_rematch_peer(), so resolve it by MAC to pass it on.
          */
         if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->callback != NULL) {
+            wa_sd_lock_peers();
             wa_peer_record_t *paired_record = find_ptr_record_by_mac(evt->pub_if_mac);
             ESP_LOGI(TAG, "stop_on_first_match: already-paired peer matched, delivering to callback");
             ctx->first_match_delivered = true;
+            /* Callback must not block or call blocking wifi_aware_* APIs. */
             ctx->callback((wa_matched_peer_t *)paired_record);
+            wa_sd_unlock_peers();
         }
     }
 #endif
@@ -944,6 +980,7 @@ static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t pub
                                               wa_bootstrap_method_t selected_method,
                                               wa_security_mode_t mode)
 {
+    wa_sd_lock_peers();
     wa_peer_record_t *existing = find_ptr_record_by_mac(nmi);
 
     if (existing) {
@@ -953,11 +990,13 @@ static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t pub
         existing->selected_method = selected_method;
         existing->mode = mode;
         existing->already_paired = true;
+        wa_sd_unlock_peers();
         return ESP_OK;
     }
 
     wa_peer_record_t *record = calloc(1, sizeof(wa_peer_record_t));
     if (record == NULL) {
+        wa_sd_unlock_peers();
         ESP_LOGE(TAG, "Failed to allocate memory for already-paired rematch peer");
         return ESP_ERR_NO_MEM;
     }
@@ -973,6 +1012,7 @@ static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t pub
 
     record->next = s_ptr_records_head;
     s_ptr_records_head = record;
+    wa_sd_unlock_peers();
 
     ESP_LOGI(TAG, "Added already-paired rematch peer: publish_id=%u, subscribe_id=%u",
              publish_id, subscribe_id);
@@ -1065,8 +1105,10 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
 
     /* Case 2: SSI with GSP sub-attributes - SRV record response (we are subscriber) */
     /* Find PTR record for this peer */
+    wa_sd_lock_peers();
     wa_peer_record_t *ptr_record = find_ptr_record_by_mac(evt->peer_if_mac);
     if (ptr_record == NULL) {
+        wa_sd_unlock_peers();
         ESP_LOGD(TAG, "No PTR record found for peer "MACSTR", ignoring SRV response", MAC2STR(evt->peer_if_mac));
         return;
     }
@@ -1076,6 +1118,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     char hostname[64] = {0};
     esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port, hostname, sizeof(hostname));
     if (ret != ESP_OK) {
+        wa_sd_unlock_peers();
         ESP_LOGE(TAG, "Failed to parse SRV record from follow-up: %s", esp_err_to_name(ret));
         return;
     }
@@ -1087,6 +1130,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     ptr_record->srv_received = true;
 
     ESP_LOGI(TAG, "Received SRV record via Follow-up: host=%s, port=%u", ptr_record->hostname, ptr_record->port);
+    wa_sd_unlock_peers();
 }
 
 /**
@@ -1199,6 +1243,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
     wifi_event_ndp_confirm_t *evt = (wifi_event_ndp_confirm_t *)event_data;
 
     /* Find the PTR record by ndp_id */
+    wa_sd_lock_peers();
     wa_peer_record_t *current = s_ptr_records_head;
     wa_peer_record_t *found_record = NULL;
 
@@ -1216,6 +1261,8 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         ESP_LOGI(TAG, "Datapath established successfully");
 
         if (found_record != NULL) {
+            found_record->ndp_id = evt->ndp_id;
+            memcpy(found_record->ndi_addr, evt->peer_ndi, ETH_ALEN);
 #if WA_NDPE_SUPPORT
             /* Store IPv6 address from ipv6_identifier (only available with NDPE support) */
             found_record->ipv6_addr.addr[0] = htonl(0xfe800000ul);
@@ -1271,6 +1318,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         ESP_LOGW(TAG, "NDP Rejected by peer "MACSTR" [NDP ID: %d]",
                  MAC2STR(evt->peer_ndi), evt->ndp_id);
     }
+    wa_sd_unlock_peers();
 
     /* Wake any pending wifi_aware_request_connection() with the NDP result.
      * The record (peer IPv6 + port) is fully populated at this point. */
@@ -1292,6 +1340,20 @@ static void nan_ndp_terminated_event_handler(void *arg, esp_event_base_t event_b
 
     wifi_event_ndp_terminated_t *evt = (wifi_event_ndp_terminated_t *)event_data;
     ESP_LOGI(TAG, "NDP Terminated: [NDP ID: %d]", evt->ndp_id);
+
+    wa_sd_lock_peers();
+    wa_peer_record_t *current = s_ptr_records_head;
+    while (current != NULL) {
+        if (current->ndp_id == evt->ndp_id) {
+            current->ndp_id = 0;
+            memset(current->ndi_addr, 0, ETH_ALEN);
+            memset(&current->ipv6_addr, 0, sizeof(current->ipv6_addr));
+            current->srv_received = false;
+            break;
+        }
+        current = current->next;
+    }
+    wa_sd_unlock_peers();
 }
 
 /**
@@ -1323,6 +1385,8 @@ static void got_ip6_event_handler(void *arg, esp_event_base_t event_base,
 
 void wa_sd_register_nan_handlers(void)
 {
+    ESP_ERROR_CHECK(wa_peer_lock_ensure());
+
 #ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
     /* Create before registering GOT_IP6: NAN start (during wifi_aware_init)
      * may assign the link-local immediately after handlers are registered. */
@@ -1379,6 +1443,7 @@ void wa_sd_cleanup_resources(void)
     memset(&s_ctx, 0, sizeof(s_ctx));
 
     /* Free PTR records linked list */
+    wa_sd_lock_peers();
     wa_peer_record_t *current = s_ptr_records_head;
     while (current != NULL) {
         wa_peer_record_t *next = current->next;
@@ -1392,6 +1457,7 @@ void wa_sd_cleanup_resources(void)
         current = next;
     }
     s_ptr_records_head = NULL;
+    wa_sd_unlock_peers();
 
     /* Keep the NDP-confirm and GOT_IP6 semaphores alive across deinit/init.
      * A connect attempt may still be blocked on one of them when the BOOT
@@ -1414,6 +1480,11 @@ void wa_sd_cleanup_resources(void)
     /* Clear legacy peers tracking */
     memset(s_legacy_peers, 0, sizeof(s_legacy_peers));
     s_num_legacy_peers = 0;
+
+    if (s_peer_lock != NULL) {
+        vSemaphoreDelete(s_peer_lock);
+        s_peer_lock = NULL;
+    }
 }
 
 static const char *wa_proto_str(wa_proto_t proto)
@@ -1653,14 +1724,19 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
         return ESP_ERR_INVALID_ARG;
     }
 
+    uint8_t publish_id = 0;
+
+    wa_sd_lock_peers();
     wa_peer_record_t *found_record = wa_sd_find_peer_by_name(device_name);
     if (found_record == NULL) {
+        wa_sd_unlock_peers();
         ESP_LOGE(TAG, "Device '%s' not found in discovery records", device_name);
         return ESP_ERR_NOT_FOUND;
     }
-
+    publish_id = found_record->publish_id;
     ESP_LOGI(TAG, "Found service record: instance=%s, publish_id=%u",
              found_record->instance_name, found_record->publish_id);
+    wa_sd_unlock_peers();
 
     /* Signalled by the NDP-confirm handler once the datapath result is known
      * and the peer IPv6/port have been stored in the record. */
@@ -1677,7 +1753,7 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
 
     /* Send NAN datapath request */
     wifi_nan_datapath_req_t ndp_req = {0};
-    ndp_req.pub_id = found_record->publish_id;
+    ndp_req.pub_id = publish_id;
     ndp_req.confirm_required = false;
 
     int ndp_id = esp_wifi_nan_datapath_req(&ndp_req);
@@ -1687,8 +1763,16 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
     }
 
     /* Store the ndp_id in the record */
+    wa_sd_lock_peers();
+    found_record = wa_sd_find_peer_by_name(device_name);
+    if (found_record == NULL) {
+        wa_sd_unlock_peers();
+        ESP_LOGE(TAG, "Device '%s' disappeared after NDP request", device_name);
+        return ESP_ERR_NOT_FOUND;
+    }
     found_record->ndp_id = (uint8_t)ndp_id;
     ESP_LOGI(TAG, "NDP request sent (ndp_id=%u), waiting for datapath confirm...", found_record->ndp_id);
+    wa_sd_unlock_peers();
 
     /*
      * Block until the NDP-confirm handler runs: it establishes the datapath
@@ -1721,15 +1805,78 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
     ESP_LOGI(TAG, "Datapath ready");
 
     /* Fill output parameters with resolved service information */
+    wa_sd_lock_peers();
+    found_record = wa_sd_find_peer_by_name(device_name);
+    if (found_record == NULL) {
+        wa_sd_unlock_peers();
+        ESP_LOGE(TAG, "Device '%s' disappeared after datapath confirm", device_name);
+        return ESP_ERR_NOT_FOUND;
+    }
     if (addr != NULL) {
         memcpy(addr, &found_record->ipv6_addr, sizeof(ip6_addr_t));
     }
-
     if (port != NULL) {
         *port = found_record->port;
         ESP_LOGI(TAG, "Resolved port: %u", *port);
     }
+    wa_sd_unlock_peers();
 
+    return ESP_OK;
+}
+
+esp_err_t wifi_aware_terminate_connection(const char *device_name)
+{
+    if (device_name == NULL) {
+        ESP_LOGE(TAG, "Invalid parameters: device_name must not be NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    ESP_LOGI(TAG, "Terminating connection: device=%s", device_name);
+
+    uint8_t ndp_id = 0;
+    uint8_t peer_ndi[ETH_ALEN] = {0};
+
+    /* Snapshot NDP fields under the peer lock; do not hold it across the
+     * blocking esp_wifi_nan_datapath_end() call. */
+    wa_sd_lock_peers();
+    wa_peer_record_t *found_record = wa_sd_find_peer_by_name(device_name);
+    if (found_record == NULL) {
+        wa_sd_unlock_peers();
+        ESP_LOGE(TAG, "Device '%s' not found in discovery records", device_name);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    if (found_record->ndp_id == 0) {
+        wa_sd_unlock_peers();
+        ESP_LOGE(TAG, "No active NDP for device '%s'", device_name);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ndp_id = found_record->ndp_id;
+    memcpy(peer_ndi, found_record->ndi_addr, ETH_ALEN);
+    wa_sd_unlock_peers();
+
+    wifi_nan_datapath_end_req_t end = {0};
+    end.ndp_id = ndp_id;
+    memcpy(end.peer_mac, peer_ndi, ETH_ALEN);
+
+    esp_err_t ret = esp_wifi_nan_datapath_end(&end);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to end datapath ndp_id=%u: %s", end.ndp_id, esp_err_to_name(ret));
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "Ended datapath ndp_id=%u with peer NDI " MACSTR, end.ndp_id, MAC2STR(end.peer_mac));
+
+    wa_sd_lock_peers();
+    found_record = wa_sd_find_peer_by_name(device_name);
+    if (found_record != NULL && found_record->ndp_id == ndp_id) {
+        found_record->ndp_id = 0;
+        memset(found_record->ndi_addr, 0, ETH_ALEN);
+        memset(&found_record->ipv6_addr, 0, sizeof(found_record->ipv6_addr));
+        found_record->srv_received = false;
+    }
+    wa_sd_unlock_peers();
     return ESP_OK;
 }
 
@@ -1990,7 +2137,7 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
                     }
                     wifi_nan_datapath_end_req_t end = {0};
                     end.ndp_id = peers[i].ndp_id;
-                    memcpy(end.peer_mac, peers[i].peer_nmi, ETH_ALEN);
+                    memcpy(end.peer_mac, peers[i].peer_ndi, ETH_ALEN);
                     esp_err_t e = esp_wifi_nan_datapath_end(&end);
                     if (e != ESP_OK) {
                         ESP_LOGW(TAG, "Failed to end datapath ndp_id=%u: %s", end.ndp_id, esp_err_to_name(e));
@@ -2014,6 +2161,7 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
     /* Clear the doubly linked list of peer records this (discover) service
      * collected, fixing up the prev links of any surviving nodes. */
     if (ctx->role == WA_ROLE_DISCOVER) {
+        wa_sd_lock_peers();
         wa_peer_record_t **pp = &s_ptr_records_head;
         while (*pp != NULL) {
             wa_peer_record_t *rec = *pp;
@@ -2029,6 +2177,7 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
                 pp = &rec->next;
             }
         }
+        wa_sd_unlock_peers();
     }
 
     /* Release the slot */
