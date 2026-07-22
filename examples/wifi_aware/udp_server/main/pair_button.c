@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: CC0-1.0
+ */
+
 /* BOOT button handling for the re-pair flow. Only calls example_wifi_aware.h;
  * compiled only when EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE is enabled. */
 #include <stdint.h>

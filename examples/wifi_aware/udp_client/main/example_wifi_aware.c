@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: CC0-1.0
+ */
+
 /* Wi-Fi Aware (NAN) discovery and pairing for the UDP client example.
  *
  * All NAN protocol handling — service discovery, bootstrap negotiation, pairing

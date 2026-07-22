@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: CC0-1.0
+ */
+
 /* BOOT button handling for the re-pair flow.
  *
  * Kept separate from both the UDP transport and the Wi-Fi Aware protocol code:

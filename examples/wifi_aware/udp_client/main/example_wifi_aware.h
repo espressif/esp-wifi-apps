@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: CC0-1.0
+ */
+
 /* Wi-Fi Aware service layer for the UDP client example.
  *
  * Encapsulates the Wi-Fi Aware discovery/pairing/datapath lifecycle so the
