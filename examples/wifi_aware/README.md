@@ -9,8 +9,8 @@ uses IPv6 link-local addresses over a secured NAN datapath.
 
 | Example | Role | Description |
 | --- | --- | --- |
-| [`udp_server`](udp_server/) | Publisher | Advertises a NAN service (`ESP-Demo` / UDP), then runs a UDP server that echoes back each datagram it receives (prefixed with `OK: `). |
-| [`udp_client`](udp_client/) | Subscriber | Discovers the advertised service, performs PIN-code pairing, resolves the peer's IPv6 address + port, then periodically sends a UDP message and reads the reply. |
+| [`udp_server`](udp_server/README.md) | Publisher | Advertises a NAN service (`ESP-Demo` / UDP), then runs a UDP server that echoes back each datagram it receives (prefixed with `OK: `). |
+| [`udp_client`](udp_client/README.md) | Subscriber | Discovers the advertised service, performs PIN-code pairing, resolves the peer's IPv6 address + port, then periodically sends a UDP message and reads the reply. |
 
 ### How they interact
 
