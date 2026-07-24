@@ -1,4 +1,4 @@
-# Pre-check jobs for ESP-NSD
+# Pre-check jobs for esp-wifi-apps
 # TODO: Add pre-commit checks, linting, etc.
 
 # Placeholder job to ensure the stage is not empty
