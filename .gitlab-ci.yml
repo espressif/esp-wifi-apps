@@ -3,14 +3,12 @@ stages:
   - build
   - host_tests
   - target_test
-  - deploy
 
 include:
   - local: ".gitlab/ci/pre-check.yml"
   - local: ".gitlab/ci/build.yml"
   - local: ".gitlab/ci/host-tests.yml"
   - local: ".gitlab/ci/target-tests.yml"
-  - local: ".gitlab/ci/deploy.yml"
 
 workflow:
   rules:
