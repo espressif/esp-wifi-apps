@@ -1,4 +1,4 @@
-set(srcs "src/wa_sd.c" "src/wa_init.c")
+set(srcs "src/wa_sd.c" "src/wa_init.c" "src/wa_peer.c")
 
 # Pairing support lives entirely in wa_pairing.c; only build it when enabled.
 # Android compat mode compiles pairing out (Android peers don't support it).
