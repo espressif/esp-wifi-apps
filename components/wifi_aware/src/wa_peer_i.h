@@ -90,6 +90,12 @@ typedef struct wa_peer_rec {
     bool ndpe_support;
     bool srv_received;
     bool connected;
+
+    /* Per-peer datapath-confirm signalling for wifi_aware_request_connection().
+     * Created lazily, then owned by the slot for its lifetime (never deleted on
+     * free/reuse) so a blocked waiter can never see its semaphore vanish. */
+    SemaphoreHandle_t connect_sem;
+    volatile int connect_status;
 } wa_peer_rec_t;
 
 /* Handle math */

@@ -91,16 +91,10 @@ typedef enum {
  * encoder as sub-attributes are added. */
 #define GSP_SUBATTR_HDR_LEN     (1 + 2)
 
-/*
- * Datapath-confirm signalling for wifi_aware_request_connection().
- *
- * The peer IPv6 address and transport port are populated by the asynchronous
- * NDP-confirm handler, so a connection request blocks on this semaphore until
- * that handler has run. s_ndp_confirm_status carries the peer's NDP result so
- * the caller can tell an accepted datapath from a rejected one.
- */
-static SemaphoreHandle_t s_ndp_confirm_sem = NULL;
-static volatile int s_ndp_confirm_status = -1;
+/* Datapath-confirm signalling lives per peer record (wa_peer_rec_t::connect_sem):
+ * a connection request blocks on its peer's semaphore until the asynchronous
+ * NDP-confirm handler has stored that peer's IPv6/port and result, so connects
+ * to different peers can run concurrently. */
 
 #ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
 static SemaphoreHandle_t s_got_ip6_sem = NULL;
@@ -1214,11 +1208,15 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
                  MAC2STR(evt->peer_ndi), evt->ndp_id);
     }
 
-    /* Wake any pending wifi_aware_request_connection() with the NDP result.
-     * The record (peer IPv6 + port) is fully populated at this point. */
-    s_ndp_confirm_status = evt->status;
-    if (s_ndp_confirm_sem != NULL) {
-        xSemaphoreGive(s_ndp_confirm_sem);
+    /* Wake a pending wifi_aware_request_connection() for THIS peer with the
+     * NDP result. The record (peer IPv6 + port) is fully populated here. */
+    if (found_record != NULL) {
+        found_record->ndp_id = evt->ndp_id;
+        found_record->connected = (evt->status == NDP_STATUS_ACCEPTED);
+        found_record->connect_status = evt->status;
+        if (found_record->connect_sem != NULL) {
+            xSemaphoreGive(found_record->connect_sem);
+        }
     }
 }
 
@@ -1234,6 +1232,16 @@ static void nan_ndp_terminated_event_handler(void *arg, esp_event_base_t event_b
 
     wifi_event_ndp_terminated_t *evt = (wifi_event_ndp_terminated_t *)event_data;
     ESP_LOGI(TAG, "NDP Terminated: [NDP ID: %d]", evt->ndp_id);
+
+    /* Clear per-peer connection state for the ended datapath */
+    int it = 0;
+    for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
+        if (rec->ndp_id == evt->ndp_id) {
+            rec->connected = false;
+            rec->ndp_id = 0;
+            break;
+        }
+    }
 }
 
 /**
@@ -1322,13 +1330,6 @@ void wa_sd_cleanup_resources(void)
 
     /* Free all peer records */
     wa_peer_pool_reset();
-
-    /* Delete semaphores */
-    if (s_ndp_confirm_sem != NULL) {
-        vSemaphoreDelete(s_ndp_confirm_sem);
-        s_ndp_confirm_sem = NULL;
-    }
-    s_ndp_confirm_status = -1;
 
 #ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
     if (s_got_ip6_sem != NULL) {
@@ -1542,18 +1543,18 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
              found_record->instance_name[0] ? found_record->instance_name : "(none)",
              found_record->publish_id);
 
-    /* Signalled by the NDP-confirm handler once the datapath result is known
-     * and the peer IPv6/port have been stored in the record. */
-    if (s_ndp_confirm_sem == NULL) {
-        s_ndp_confirm_sem = xSemaphoreCreateBinary();
-        if (s_ndp_confirm_sem == NULL) {
+    /* Signalled by the NDP-confirm handler once this peer's datapath result is
+     * known and its IPv6/port have been stored in the record. */
+    if (found_record->connect_sem == NULL) {
+        found_record->connect_sem = xSemaphoreCreateBinary();
+        if (found_record->connect_sem == NULL) {
             ESP_LOGE(TAG, "Failed to create NDP-confirm semaphore");
             return ESP_ERR_NO_MEM;
         }
     }
     /* Drop any stale NDP signal from a previous attempt. */
-    xSemaphoreTake(s_ndp_confirm_sem, 0);
-    s_ndp_confirm_status = -1;
+    xSemaphoreTake(found_record->connect_sem, 0);
+    found_record->connect_status = -1;
 
     /* Send NAN datapath request */
     wifi_nan_datapath_req_t ndp_req = {0};
@@ -1576,13 +1577,13 @@ esp_err_t wifi_aware_request_connection(const char *device_name, ip6_addr_t *add
      * (IDF 6.1+) the NAN interface's own link-local is already valid by this
      * point; without them, wait for GOT_IP6 below.
      */
-    if (xSemaphoreTake(s_ndp_confirm_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
+    if (xSemaphoreTake(found_record->connect_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
         ESP_LOGW(TAG, "Timeout waiting for datapath confirm");
         return ESP_ERR_TIMEOUT;
     }
 
-    if (s_ndp_confirm_status != NDP_STATUS_ACCEPTED) {
-        ESP_LOGE(TAG, "Datapath rejected by peer (status=%d)", s_ndp_confirm_status);
+    if (found_record->connect_status != NDP_STATUS_ACCEPTED) {
+        ESP_LOGE(TAG, "Datapath rejected by peer (status=%d)", found_record->connect_status);
         return ESP_FAIL;
     }
 

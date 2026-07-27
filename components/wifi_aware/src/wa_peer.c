@@ -193,9 +193,13 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
         return NULL;
     }
 
-    uint32_t gen = rec->gen + 1;    /* survives the reset below */
+    /* Slot-lifetime state survives the reset */
+    uint32_t gen = rec->gen + 1;
+    SemaphoreHandle_t sem = rec->connect_sem;
     memset(rec, 0, sizeof(*rec));
     rec->gen = gen;
+    rec->connect_sem = sem;
+    rec->connect_status = -1;
     rec->in_use = true;
     memcpy(rec->nmi, nmi, ETH_ALEN);
     pub_push_head(rec);
@@ -214,7 +218,14 @@ void wa_peer_free(wa_peer_rec_t *rec)
     portENTER_CRITICAL(&s_pool_lock);
     pub_unlink(rec);
     rec->in_use = false;
+    rec->connect_status = -1;
     portEXIT_CRITICAL(&s_pool_lock);
+
+    /* Fail-fast any connect blocked on this peer (e.g. service stopped while a
+     * datapath request was in flight). */
+    if (rec->connect_sem != NULL) {
+        xSemaphoreGive(rec->connect_sem);
+    }
 }
 
 void wa_peer_free_by_subscribe_id(uint8_t subscribe_id)
@@ -231,8 +242,10 @@ void wa_peer_pool_reset(void)
     portENTER_CRITICAL(&s_pool_lock);
     for (int i = 0; i < WA_MAX_PEERS; i++) {
         uint32_t gen = s_peers[i].gen;
+        SemaphoreHandle_t sem = s_peers[i].connect_sem;
         memset(&s_peers[i], 0, sizeof(s_peers[i]));
         s_peers[i].gen = gen;   /* handles from before deinit stay dead after re-init */
+        s_peers[i].connect_sem = sem;
     }
     s_pub_head = NULL;
     portEXIT_CRITICAL(&s_pool_lock);

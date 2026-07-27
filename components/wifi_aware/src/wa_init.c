@@ -18,10 +18,6 @@ static const char *TAG = "wifi_aware";
 const char *s_config_hostname = NULL;
 esp_netif_t *s_nan_netif = NULL;
 
-#if WA_PAIRING_SUPPORTED
-wa_pending_pairing_t s_pending_pairing;
-#endif
-
 esp_err_t wifi_aware_init(const wa_init_config_t *config)
 {
     wa_trigger_t trigger = WA_TRIGGER_NONE;

@@ -45,17 +45,6 @@ void wa_sd_cleanup_resources(void);
 void wa_pairing_register_nan_callbacks(void);
 void wa_pairing_unregister_nan_callbacks(void);
 
-typedef struct {
-    bool valid;
-    enum nan_pairing_role self_role;
-    uint8_t peer_svc_id;
-    uint8_t own_svc_id;
-    uint8_t peer_nmi[ETH_ALEN];
-    uint16_t selected_method;
-} wa_pending_pairing_t;
-
-extern wa_pending_pairing_t s_pending_pairing;
-
 /**
  * @brief Pick a pairing bootstrap method compatible with our security config
  *
