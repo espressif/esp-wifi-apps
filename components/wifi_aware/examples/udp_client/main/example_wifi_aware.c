@@ -11,6 +11,10 @@
  * whole flow synchronously on the caller's task (e.g. app_main) and returns the
  * resolved peer endpoint, so the transport layer (udp_client.c) never touches
  * the Wi-Fi Aware API and no discovery/resolve helper tasks are needed.
+ *
+ * The matched peer is carried through the whole lifecycle as an opaque
+ * wa_peer_handle_t: discovery callback -> bootstrap -> pairing (or PASN
+ * verify) -> wifi_aware_connect(). No names are used to address the peer.
  */
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -27,9 +31,6 @@
 
 static const char *TAG = "wa_service";
 
-#define EXAMPLE_WA_DISCOVERY_TIMEOUT_S   10
-#define EXAMPLE_WA_PAIRING_MARGIN_MS     15000
-
 /* Peer-platform compatibility is the component-wide Kconfig choice
  * (CONFIG_WIFI_AWARE_COMPAT_MODE). Android compat mode compiles pairing out
  * of the component (WA_PAIRING_SUPPORTED = 0) — a PIN-pairing credential
@@ -37,8 +38,12 @@ static const char *TAG = "wa_service";
  * passphrase-secured NDP automatically. */
 #define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
 
-/* Instance name of the matched peer */
-static char s_discovered_instance[64] = {0};
+/* Handle of the matched peer — the single identifier used across discovery,
+ * pairing and connection. */
+static wa_peer_handle_t s_peer = WA_PEER_NONE;
+
+/* Handle of the running discover session (for stop). */
+static wa_session_handle_t s_session = WA_SESSION_NONE;
 
 /* Bootstrap method negotiated from the peer's svc_match advertisement. */
 static wa_bootstrap_method_t s_selected_method = WA_BOOTSTRAP_NONE;
@@ -53,6 +58,12 @@ static volatile esp_err_t s_connect_status = ESP_FAIL;
 /* True once wifi_aware_init() has succeeded, so example_wifi_aware_stop() can be
  * called idempotently (both the connect loop and the BOOT button may call it). */
 static bool s_wa_running = false;
+
+#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+/* Set by the BOOT button (example_wifi_aware_request_repair); consumed by the
+ * next example_wifi_aware_connect() to erase cached pairing credentials. */
+static bool s_pending_erase = false;
+#endif
 
 /* Latch the connect result and wake a blocked example_wifi_aware_connect(). Safe
  * to call from event-handler context: it only signals a semaphore. */
@@ -82,38 +93,32 @@ static void bootstrap_completed_event_handler(void *arg, esp_event_base_t event_
                                                    int32_t event_id, void *event_data)
 {
     wa_event_bootstrap_complete_t *evt = (wa_event_bootstrap_complete_t *)event_data;
-    ESP_LOGI(TAG, "Bootstrap complete: peer=" MACSTR " status=%d method=0x%x reason=%d",
-             MAC2STR(evt->peer_nmi), evt->status, evt->bootstrap_method, evt->reason_code);
+    ESP_LOGI(TAG, "Bootstrap complete: peer=0x%08lx status=%d method=%d reason=%d",
+             (unsigned long)evt->peer, evt->status, evt->method, evt->reason_code);
 
     if (evt->status != WA_PAIRING_STATUS_ACCEPTED) {
-        ESP_LOGW(TAG, "Bootstrap rejected by " MACSTR, MAC2STR(evt->peer_nmi));
+        ESP_LOGW(TAG, "Bootstrap rejected by peer");
         signal_connect_result(ESP_FAIL);
         return;
     }
 
-    ESP_LOGI(TAG, "Starting pairing with " MACSTR, MAC2STR(evt->peer_nmi));
-    union pairing_cred_t cred = { .pincode = s_pairing_pin };
-    esp_err_t err = wifi_aware_pairing_start(&cred);
+    ESP_LOGI(TAG, "Starting pairing");
+    wa_pairing_cred_t cred = { .pincode = s_pairing_pin };
+    esp_err_t err = wifi_aware_pairing_start(evt->peer, &cred);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start pairing: %s", esp_err_to_name(err));
         signal_connect_result(err);
     }
-    /* Success: wait for WIFI_EVENT_NAN_PAIRING_CONFIRM to signal the result. */
+    /* Success: wait for WA_EVENT_PAIRING_CONFIRMED to signal the result. */
 }
 
 static esp_err_t start_pairing_with_peer(void)
 {
     if (s_already_paired) {
         ESP_LOGI(TAG, "Peer already paired; skipping bootstrap and starting PASN verify");
-        esp_err_t ret = wifi_aware_bootstrap_request(s_discovered_instance, WA_BOOTSTRAP_PINCODE);
+        esp_err_t ret = wifi_aware_pairing_verify(s_peer);
         if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to seed PASN verify context: %s", esp_err_to_name(ret));
-            return ret;
-        }
-        union pairing_cred_t cred = { .pincode = s_pairing_pin };
-        ret = wifi_aware_pairing_start(&cred);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to start PASN verify pairing: %s", esp_err_to_name(ret));
+            ESP_LOGE(TAG, "Failed to start PASN verification: %s", esp_err_to_name(ret));
         }
         return ret;
     }
@@ -123,9 +128,8 @@ static esp_err_t start_pairing_with_peer(void)
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    ESP_LOGI(TAG, "Initiating pairing bootstrapping with %s (method=%d)",
-             s_discovered_instance, s_selected_method);
-    esp_err_t ret = wifi_aware_bootstrap_request(s_discovered_instance, s_selected_method);
+    ESP_LOGI(TAG, "Initiating pairing bootstrapping (method=%d)", s_selected_method);
+    esp_err_t ret = wifi_aware_pairing_bootstrap_request(s_peer, s_selected_method);
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "Pairing bootstrap request sent");
     } else {
@@ -139,117 +143,81 @@ static esp_err_t start_pairing_with_peer(void)
 static void pairing_confirm_handler(void *arg, esp_event_base_t event_base,
                                         int32_t event_id, void *event_data)
 {
-    wifi_event_nan_pairing_complete_t *evt = (wifi_event_nan_pairing_complete_t *)event_data;
+    wa_event_pairing_confirmed_t *evt = (wa_event_pairing_confirmed_t *)event_data;
 
-    if (evt->status != WA_PAIRING_STATUS_ACCEPTED) {
-        ESP_LOGW(TAG, "Pairing rejected by " MACSTR " (reason=%d)",
-                 MAC2STR(evt->peer_nmi), evt->reason_code);
+    if (evt->status != 0) {
+        ESP_LOGW(TAG, "Pairing rejected by peer (reason=%d)", evt->reason_code);
         signal_connect_result(ESP_FAIL);
         return;
     }
 
-    ESP_LOGI(TAG, "Pairing complete with " MACSTR ", ready to resolve datapath", MAC2STR(evt->peer_nmi));
+    ESP_LOGI(TAG, "Pairing complete, ready to resolve datapath");
     signal_connect_result(ESP_OK);
 }
 #endif /* EXAMPLE_PAIRING_FLOW_ENABLED */
 
 /* Invoked from the Wi-Fi event loop for each matched peer. Latches the peer's
- * identity and negotiated method, then either kicks off (non-blocking) pairing
+ * handle and negotiated method, then either kicks off (non-blocking) pairing
  * or, with pairing disabled, signals example_wifi_aware_connect() to resolve the
  * datapath. Nothing here blocks. */
-static void wifi_aware_discovery_callback(wa_matched_peer_t *records)
+static void wifi_aware_discovery_callback(wa_session_handle_t session, wa_peer_handle_t peer,
+                                          const wa_peer_info_t *info, void *user_ctx)
 {
     ESP_LOGI(TAG, "Service discovery completed");
 
-    if (records == NULL) {
-        ESP_LOGI(TAG, "No services discovered");
-    } else {
-        wa_matched_peer_t *current = records;
-
-        int count = 0;
-        while (current != NULL) {
-            count++;
-            ESP_LOGI(TAG, "--- Discovered Service #%d ---", count);
-            if (current->instance_name) {
-                ESP_LOGI(TAG, "  Instance Name: %s", current->instance_name);
-            }
-#if EXAMPLE_PAIRING_FLOW_ENABLED
-            ESP_LOGI(TAG, "  Vendor: %s, Model: %s, PairingName: %s",
-                     current->pairing_info.vendor_name,
-                     current->pairing_info.model_name,
-                     current->pairing_info.pairing_name);
-#endif
-            current = current->next;
-        }
-        ESP_LOGI(TAG, "Total services discovered: %d", count);
-
-        /* Store the first discovered instance name. If the peer did not
-         * advertise an instance name, fall back to its pairingName —
-         * the stack resolves either form. */
-        const char *name = records->instance_name;
-#if EXAMPLE_PAIRING_FLOW_ENABLED
-        if ((name == NULL || name[0] == '\0') && records->pairing_info.pairing_name[0] != '\0') {
-            name = records->pairing_info.pairing_name;
-        }
-#endif
-        if (name != NULL && name[0] != '\0') {
-            strncpy(s_discovered_instance, name, sizeof(s_discovered_instance) - 1);
-            s_discovered_instance[sizeof(s_discovered_instance) - 1] = '\0';
-        }
-
-        s_selected_method = records->selected_method;
-#if EXAMPLE_PAIRING_FLOW_ENABLED
-        s_already_paired = records->already_paired;
-#endif
+    ESP_LOGI(TAG, "--- Discovered Service ---");
+    if (info->instance_name[0] != '\0') {
+        ESP_LOGI(TAG, "  Instance Name: %s", info->instance_name);
     }
-
-    bool have_peer = (s_discovered_instance[0] != '\0');
 #if EXAMPLE_PAIRING_FLOW_ENABLED
-    have_peer = have_peer || s_already_paired;
+    ESP_LOGI(TAG, "  Vendor: %s, Model: %s, PairingName: %s",
+             info->pairing_info.vendor_name,
+             info->pairing_info.model_name,
+             info->pairing_info.pairing_name);
+    ESP_LOGI(TAG, "  Peer capabilities: pairing_setup=%d caching=%d already_paired=%d",
+             info->pairing_setup_enabled, info->caching_enabled, info->already_paired);
 #endif
-    if (!have_peer) {
-        ESP_LOGE(TAG, "No service instance found");
-        signal_connect_result(ESP_ERR_NOT_FOUND);
-        return;
-    }
+
+    /* Latch the opaque handle — the only identifier needed from here on. */
+    s_peer = peer;
+    s_selected_method = info->selected_method;
+#if EXAMPLE_PAIRING_FLOW_ENABLED
+    s_already_paired = info->already_paired;
+#endif
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
-    if (s_discovered_instance[0] != '\0') {
-        ESP_LOGI(TAG, "Matched service: %s", s_discovered_instance);
-    }
     esp_err_t perr = start_pairing_with_peer();
     if (perr != ESP_OK) {
         signal_connect_result(perr);
     }
 #else
-    ESP_LOGI(TAG, "Service matched, ready to resolve: %s", s_discovered_instance);
+    ESP_LOGI(TAG, "Service matched, ready to resolve");
     signal_connect_result(ESP_OK);
 #endif
 }
 
 esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
-                                     uint32_t *out_netif_index, bool erase)
+                                     uint32_t *out_netif_index)
 {
     /* Self-clean: a previous session may still be initialised (a failed connect
      * or a datapath that just dropped), so tear it down and re-init NAN fresh.
      * Idempotent, so the first call is a no-op. */
     example_wifi_aware_stop();
 
-#if WA_PAIRING_SUPPORTED
-    const bool erase_old = erase;
+#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+    const bool erase_old = s_pending_erase;
+    s_pending_erase = false;
 #else
-    (void)erase;
+    const bool erase_old = false;
 #endif
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
         .hostname = NULL,
-#if WA_PAIRING_SUPPORTED
         .erase_old_creds = erase_old,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         .use_nvs_for_caching = true,
 #else
         .use_nvs_for_caching = false,
-#endif
 #endif
     };
     ESP_RETURN_ON_ERROR(wifi_aware_init(&wa_cfg), TAG, "Failed to initialize Wi-Fi Aware");
@@ -271,15 +239,15 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
                                                WA_EVENT_BOOTSTRAP_COMPLETED,
                                                &bootstrap_completed_event_handler,
                                                NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,
-                                               WIFI_EVENT_NAN_PAIRING_CONFIRM,
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
+                                               WA_EVENT_PAIRING_CONFIRMED,
                                                &pairing_confirm_handler,
                                                NULL));
 #endif
 
     /* Reset latched discovery state and drop any stale signal for a fresh
      * (re-)discovery. */
-    s_discovered_instance[0] = '\0';
+    s_peer = WA_PEER_NONE;
     s_selected_method = WA_BOOTSTRAP_NONE;
 #if EXAMPLE_PAIRING_FLOW_ENABLED
     s_already_paired = false;
@@ -288,18 +256,8 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
     s_connect_status = ESP_FAIL;
 
     ESP_LOGI(TAG, "Starting service discovery for _%s._udp", CONFIG_EXAMPLE_SERVICE_TYPE);
-    const wa_service_info_t svc_desc = {
-        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
-        .service_subtype = NULL,
-        .proto = WA_PROTO_UDP,
-    };
-    const wa_match_cfg_t match = {
-        .timeout = EXAMPLE_WA_DISCOVERY_TIMEOUT_S,
-        .callback = wifi_aware_discovery_callback,
-        .stop_on_first_match = true,
-    };
 #if CONFIG_ESP_WIFI_NAN_SECURITY
-    wa_dp_security_cfg_t security = {
+    const wa_dp_security_cfg_t security = {
 #if EXAMPLE_PAIRING_FLOW_ENABLED
         .mode = WA_SEC_PIN_PAIRING,
         .pairing = {
@@ -312,48 +270,49 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
         },
 #endif
     };
-    ESP_RETURN_ON_ERROR(wifi_aware_service_discover(&svc_desc, &security, &match),
-                        TAG, "Failed to start service discovery");
-#else
-    ESP_RETURN_ON_ERROR(wifi_aware_service_discover(&svc_desc, NULL, &match),
-                        TAG, "Failed to start service discovery");
 #endif
+    const wa_subscribe_cfg_t sub_cfg = {
+        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
+        .service_subtype = NULL,
+        .proto = WA_PROTO_UDP,
+        .timeout_sec = 10,
+        .stop_on_first_match = true,
+        .callback = wifi_aware_discovery_callback,
+        .user_ctx = NULL,
+#if CONFIG_ESP_WIFI_NAN_SECURITY
+        .security = &security,
+#else
+        .security = NULL,
+#endif
+    };
+    ESP_RETURN_ON_ERROR(wifi_aware_discover(&sub_cfg, &s_session),
+                        TAG, "Failed to start service discovery");
 
     /* Discovery/pairing run asynchronously via the event handlers above; block
      * here (this is a normal task, not the event loop) until they signal the
-     * peer is ready to resolve or the attempt has failed. The wait is bounded
-     * so the client gives up instead of hanging forever when no publisher
-     * responds. */
-    const TickType_t connect_wait_ticks =
-        pdMS_TO_TICKS((EXAMPLE_WA_DISCOVERY_TIMEOUT_S * 1000) + EXAMPLE_WA_PAIRING_MARGIN_MS);
-    if (xSemaphoreTake(s_connect_sem, connect_wait_ticks) != pdTRUE) {
-        ESP_LOGE(TAG, "Discovery/pairing timed out after %u s + %u ms",
-                 EXAMPLE_WA_DISCOVERY_TIMEOUT_S, EXAMPLE_WA_PAIRING_MARGIN_MS);
-        return ESP_ERR_TIMEOUT;
-    }
+     * peer is ready to resolve or the attempt has failed. */
+    xSemaphoreTake(s_connect_sem, portMAX_DELAY);
     if (s_connect_status != ESP_OK) {
         ESP_LOGE(TAG, "Discovery/pairing failed: %s", esp_err_to_name(s_connect_status));
         return s_connect_status;
     }
 
-    ip6_addr_t ip6addr;
-    uint16_t port = 0;
-    esp_err_t ret = wifi_aware_request_connection(s_discovered_instance, &ip6addr, &port);
+    wa_endpoint_t ep;
+    esp_err_t ret = wifi_aware_connect(s_peer, 0, &ep);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to resolve service: %s", esp_err_to_name(ret));
         return ret;
     }
-    ESP_LOGI(TAG, "Datapath established, peer service port %u", port);
+    ESP_LOGI(TAG, "Datapath established, peer service port %u", ep.port);
 
-    esp_netif_t *nan_netif = esp_netif_get_handle_from_ifkey(WA_NETIF_KEY);
-    if (nan_netif != NULL && out_netif_index != NULL) {
-        *out_netif_index = esp_netif_get_netif_impl_index(nan_netif);
-    }
     if (out_addr != NULL) {
-        *out_addr = ip6addr;
+        *out_addr = ep.addr;
     }
     if (out_port != NULL) {
-        *out_port = port;
+        *out_port = ep.port;
+    }
+    if (out_netif_index != NULL) {
+        *out_netif_index = ep.netif_index;
     }
     return ESP_OK;
 }
@@ -367,15 +326,12 @@ esp_err_t example_wifi_aware_stop(void)
     }
     s_wa_running = false;
 
-    const wa_service_info_t svc_desc = {
-        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
-        .service_subtype = NULL,
-        .proto = WA_PROTO_UDP,
-    };
-    esp_err_t ret = wifi_aware_stop_discovery(&svc_desc);
+    esp_err_t ret = wifi_aware_discover_stop(s_session);
     if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "Failed to stop service discovery: %s", esp_err_to_name(ret));
     }
+    s_session = WA_SESSION_NONE;
+    s_peer = WA_PEER_NONE;
 
     esp_err_t deinit_ret = wifi_aware_deinit();
     if (deinit_ret != ESP_OK) {
@@ -389,19 +345,17 @@ esp_err_t example_wifi_aware_stop(void)
  * links against this whenever pairing is compiled in, including Android-compat
  * builds, where the button still restarts the service (nothing to re-pair). */
 #if CONFIG_ESP_WIFI_NAN_PAIRING
-void example_wifi_aware_request_pairing(void)
+void example_wifi_aware_request_repair(bool erase_previous_pairing)
 {
+#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+    s_pending_erase = erase_previous_pairing;
+#else
+    (void)erase_previous_pairing;
+#endif
     /* Unblock a connect that may be mid-flight, then drop NAN. Tearing down the
      * datapath makes the running socket error out so the app's connect loop
      * calls example_wifi_aware_connect() again and re-establishes (re-pairing if
-     * requested).
-     *
-     * signal_connect_result() only reaches the discovery/pairing wait
-     * (s_connect_sem). Once pairing is confirmed, app_main may be blocked inside
-     * wifi_aware_request_connection() on wa_sd's internal NDP-confirm semaphore,
-     * which that signal does not reach. The 5 s timeout in
-     * wifi_aware_request_connection() unblocks it (on a semaphore that
-     * wa_sd_cleanup_resources() now leaves alive), so the connect loop retries. */
+     * requested). */
     signal_connect_result(ESP_ERR_INVALID_STATE);
     example_wifi_aware_stop();
 }

@@ -5,7 +5,15 @@
  */
 
 /* Wi-Fi Aware (NAN) advertisement and pairing for the UDP server example.
- * Keeps all NAN protocol handling out of udp_server.c. */
+ *
+ * All NAN protocol handling — service advertisement, PIN generation and
+ * bootstrap/pairing responses — lives here. The transport layer
+ * (udp_server.c) never touches the Wi-Fi Aware API directly.
+ *
+ * Peers are referenced by the opaque wa_peer_handle_t carried in WA_EVENT
+ * payloads; connections are observed via WA_EVENT_DATAPATH_CONNECTED /
+ * _DISCONNECTED rather than inferred from IP events.
+ */
 #include <string.h>
 #include "esp_log.h"
 #include "esp_random.h"
@@ -24,6 +32,9 @@ static const char *TAG = "wa_service";
  * would reject the peer's PMKID at NDP setup — so the example advertises
  * passphrase-secured NDP automatically. */
 #define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
+
+/* Handle of the running advertise session (for stop). */
+static wa_session_handle_t s_session = WA_SESSION_NONE;
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
 static uint32_t s_pairing_pin;
@@ -46,51 +57,71 @@ static void init_pairing_pin(void)
 }
 
 /* Incoming pairing request from a subscriber: accept the bootstrap and arm the
- * PIN credential so the subsequent PASN exchange can complete. */
+ * PIN credential so the subsequent PASN exchange can complete. The peer handle
+ * from the event addresses the exchange end-to-end. */
 static void bootstrap_indication_event_handler(void *arg, esp_event_base_t event_base,
                                                     int32_t event_id, void *event_data)
 {
     wa_event_bootstrap_indication_t *evt = (wa_event_bootstrap_indication_t *)event_data;
-    ESP_LOGI(TAG, "Pairing request from " MACSTR " method=0x%x pub_id=%d",
-             MAC2STR(evt->peer_nmi), evt->selected_method, evt->own_svc_id);
+    ESP_LOGI(TAG, "Pairing request from peer 0x%08lx method=%d",
+             (unsigned long)evt->peer, evt->method);
 
-    if (!(evt->selected_method & WIFI_NAN_BOOTSTRAP_PIN_CODE_KEYPAD)) {
-        ESP_LOGW(TAG, "Unsupported bootstrap method: 0x%x", evt->selected_method);
+    if (evt->method != WA_BOOTSTRAP_PINCODE) {
+        ESP_LOGW(TAG, "Unsupported bootstrap method: %d", evt->method);
         return;
     }
 
     init_pairing_pin();
-    esp_err_t err = wifi_aware_bootstrap_response(NULL, true);
+    esp_err_t err = wifi_aware_pairing_bootstrap_respond(evt->peer, true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to send bootstrap response: %s", esp_err_to_name(err));
         return;
     }
 
-    union pairing_cred_t cred = { .pincode = s_pairing_pin };
-    err = wifi_aware_set_credentials(&cred);
+    wa_pairing_cred_t cred = { .pincode = s_pairing_pin };
+    err = wifi_aware_pairing_respond(evt->peer, &cred);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to set pairing credentials: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Failed to arm pairing credentials: %s", esp_err_to_name(err));
     }
 }
 #endif /* EXAMPLE_PAIRING_FLOW_ENABLED */
+
+/* Datapath lifecycle: the publisher now sees clients connect and disconnect
+ * directly instead of inferring it from IP events / socket errors. */
+static void datapath_event_handler(void *arg, esp_event_base_t event_base,
+                                   int32_t event_id, void *event_data)
+{
+    if (event_id == WA_EVENT_DATAPATH_CONNECTED) {
+        wa_event_datapath_connected_t *evt = (wa_event_datapath_connected_t *)event_data;
+        ESP_LOGI(TAG, "Client connected (peer=0x%08lx, %s)",
+                 (unsigned long)evt->peer, evt->inbound ? "inbound" : "outbound");
+    } else if (event_id == WA_EVENT_DATAPATH_DISCONNECTED) {
+        wa_event_datapath_disconnected_t *evt = (wa_event_datapath_disconnected_t *)event_data;
+        ESP_LOGI(TAG, "Client disconnected (peer=0x%08lx, reason=%u)",
+                 (unsigned long)evt->peer, evt->reason);
+    }
+}
 
 esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
 {
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
         .hostname = s_hostname,
-#if WA_PAIRING_SUPPORTED
         .erase_old_creds = erase_previous_pairing,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         .use_nvs_for_caching = true,
 #else
         .use_nvs_for_caching = false,
 #endif
-#endif
     };
     ESP_RETURN_ON_ERROR(wifi_aware_init(&wa_cfg), TAG, "Failed to initialize Wi-Fi Aware");
 
     ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: %s", CONFIG_EXAMPLE_INSTANCE_NAME);
+
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_DATAPATH_CONNECTED,
+                                               &datapath_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED,
+                                               &datapath_event_handler, NULL));
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
@@ -103,18 +134,9 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
     };
     strlcpy(pinfo.pairing_name, CONFIG_EXAMPLE_PAIRING_NAME, sizeof(pinfo.pairing_name));
 #endif
-    wa_service_cfg_t svc_cfg = {
-        .instance_name = CONFIG_EXAMPLE_INSTANCE_NAME,
-        .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
-        .service_subtype = NULL,
-        .proto = WA_PROTO_UDP,
-#if EXAMPLE_PAIRING_FLOW_ENABLED
-        .pairing_info = &pinfo,
-#endif
-    };
     esp_wifi_set_country_code("IN", false);
 #if CONFIG_ESP_WIFI_NAN_SECURITY
-    wa_dp_security_cfg_t security = {
+    const wa_dp_security_cfg_t security = {
 #if EXAMPLE_PAIRING_FLOW_ENABLED
         .mode = WA_SEC_PIN_PAIRING,
         .pairing = {
@@ -127,26 +149,39 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
         },
 #endif
     };
-    return wifi_aware_service_advertise(&svc_cfg, CONFIG_EXAMPLE_PORT, &security, 0);
-#else
-    return wifi_aware_service_advertise(&svc_cfg, CONFIG_EXAMPLE_PORT, NULL, 0);
 #endif
-}
-
-esp_err_t example_wifi_aware_stop(void)
-{
-    const wa_service_cfg_t svc_cfg = {
+    const wa_publish_cfg_t pub_cfg = {
         .instance_name = CONFIG_EXAMPLE_INSTANCE_NAME,
         .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
         .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
+        .port = CONFIG_EXAMPLE_PORT,
+        .ttl_sec = 0,
+#if CONFIG_ESP_WIFI_NAN_SECURITY
+        .security = &security,
+#else
+        .security = NULL,
+#endif
+#if EXAMPLE_PAIRING_FLOW_ENABLED
+        .pairing_info = &pinfo,
+#else
+        .pairing_info = NULL,
+#endif
     };
-    esp_err_t ret = wifi_aware_stop_advertise(&svc_cfg);
+    return wifi_aware_advertise(&pub_cfg, &s_session);
+}
+
+esp_err_t example_wifi_aware_stop(void)
+{
+    esp_err_t ret = wifi_aware_advertise_stop(s_session);
     if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "Failed to stop service advertisement: %s", esp_err_to_name(ret));
     }
+    s_session = WA_SESSION_NONE;
 
-    /* Tear down Wi-Fi Aware so a later start() re-inits NAN from a clean state. */
+    /* Tear down Wi-Fi Aware itself so a subsequent example_wifi_aware_start()
+     * re-initialises NAN from a clean state. Keeps all NAN lifecycle handling
+     * inside the service layer. */
     esp_err_t deinit_ret = wifi_aware_deinit();
     if (deinit_ret != ESP_OK) {
         ESP_LOGW(TAG, "wifi_aware_deinit failed: %s", esp_err_to_name(deinit_ret));

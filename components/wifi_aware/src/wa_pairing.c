@@ -40,115 +40,42 @@ wa_bootstrap_method_t wa_select_bootstrap_method(wa_security_mode_t mode,
     return WA_BOOTSTRAP_NONE;
 }
 
-/* Find the single peer whose pairing exchange is in the given role+state.
- * The legacy public API carries no peer argument, so these calls are
- * unambiguous only while one exchange per role is pending; with several,
- * the caller must identify the peer (handle-based API). */
-static wa_peer_rec_t *find_sole_pending_peer(uint8_t role, wa_pairing_state_t state)
+static esp_err_t wa_start_nan_pairing(wa_peer_rec_t *peer, uint8_t role,
+                                      const wa_pairing_cred_t *cred, bool verify)
 {
-    wa_peer_rec_t *found = NULL;
-    int it = 0;
-    for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
-        if (rec->pairing_role != role || rec->pairing_state != state) {
-            continue;
-        }
-        if (found != NULL) {
-            ESP_LOGE(TAG, "Multiple peers with pending pairing; identify the peer explicitly");
-            return NULL;
-        }
-        found = rec;
-    }
-    return found;
-}
-
-esp_err_t wifi_aware_bootstrap_response(const char *instance_name, bool accept)
-{
-    /* Resolve the peer awaiting our response: by name when given, else the
-     * sole pending responder-side exchange. */
-    wa_peer_rec_t *peer = NULL;
-    if (instance_name != NULL && instance_name[0] != '\0') {
-        peer = wa_peer_find_by_name(instance_name);
-    }
-    if (peer == NULL) {
-        peer = find_sole_pending_peer(NAN_PAIRING_ROLE_RESPONDER, WA_PAIR_BOOTSTRAP_RCVD);
-    }
-    if (peer == NULL || peer->pairing_state != WA_PAIR_BOOTSTRAP_RCVD) {
-        ESP_LOGE(TAG, "No pending bootstrap indication to respond to");
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    ESP_LOGI(TAG, "Sending bootstrap response: %s", accept ? "ACCEPT" : "REJECT");
-
-    /* Responder (publisher) echoes PIN_CODE_DISPLAY as matched method
-     * when initiator selected PIN_CODE_KEYPAD */
-    wifi_nan_pairing_bootstrapping_resp_t resp = {0};
-    resp.inst_id = peer->own_svc_id;
-    resp.peer_inst_id = peer->peer_svc_id;
-    memcpy(resp.peer_mac, peer->nmi, ETH_ALEN);
-    resp.status = accept ? WIFI_NAN_PAIRING_STATUS_ACCEPTED
-                         : WIFI_NAN_PAIRING_STATUS_REJECTED;
-    if (accept) {
-        resp.matched_method = WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY;
-    }
-
-    esp_err_t ret = esp_wifi_nan_bootstrap_response(&resp);
-    if (!accept && ret == ESP_OK) {
-        peer->pairing_state = WA_PAIR_IDLE;
-    }
-    return ret;
-}
-
-static esp_err_t wa_start_nan_pairing(wa_peer_rec_t *peer, uint8_t role, union pairing_cred_t *cred)
-{
-    bool pairing_verification = peer->pub.already_paired;
-
     ESP_LOGI(TAG, "Starting NAN pairing as %s (pincode=%06lu, verify=%d)",
              role == NAN_PAIRING_ROLE_INITIATOR ? "INITIATOR" : "RESPONDER",
-             (unsigned long)cred->pincode, pairing_verification);
+             cred != NULL ? (unsigned long)cred->pincode : 0UL, verify);
 
     wifi_nan_pairing_config_t cfg = {0};
     cfg.peer_svc_id = peer->peer_svc_id;
     memcpy(cfg.peer_nmi, peer->nmi, ETH_ALEN);
     cfg.self_role = role;
-    cfg.pairing_verification = pairing_verification ? 1 : 0;
-    cfg.cred.pincode = cred->pincode;
+    cfg.pairing_verification = verify ? 1 : 0;
+    if (cred != NULL) {
+        cfg.cred.pincode = cred->pincode;
+    }
 
     esp_err_t ret = esp_wifi_nan_pairing_start(&cfg);
     peer->pairing_state = (ret == ESP_OK) ? WA_PAIR_IN_PROGRESS : WA_PAIR_IDLE;
     return ret;
 }
 
-esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_method_t method)
+esp_err_t wifi_aware_pairing_bootstrap_request(wa_peer_handle_t peer, wa_bootstrap_method_t method)
 {
-    if (!device_name) {
-        ESP_LOGE(TAG, "device_name must not be NULL");
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    /* Resolve by instance name or pairingName */
-    wa_peer_rec_t *peer = wa_peer_find_by_name(device_name);
-    if (!peer) {
-        ESP_LOGE(TAG, "Device '%s' not found in discovery records", device_name);
+    wa_peer_rec_t *rec = wa_peer_lookup(peer);
+    if (rec == NULL) {
+        ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
         return ESP_ERR_NOT_FOUND;
     }
 
-    if (peer->pairing_state == WA_PAIR_IN_PROGRESS) {
-        ESP_LOGE(TAG, "Pairing with this peer already in progress");
+    if (rec->already_paired) {
+        ESP_LOGE(TAG, "Peer is already paired; use wifi_aware_pairing_verify()");
         return ESP_ERR_INVALID_STATE;
     }
-
-    /* The bootstrap event only carries service ids, so seed them from the
-     * discovery record now (initiator: our subscribe id, peer's publish id). */
-    peer->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
-    peer->own_svc_id = peer->subscribe_id;
-    peer->peer_svc_id = peer->publish_id;
-
-    if (peer->pub.already_paired) {
-        ESP_LOGI(TAG, "Peer '%s' already paired — PASN verify will be used (skip bootstrap)",
-                 device_name);
-        peer->pending_method = 0;
-        peer->pairing_state = WA_PAIR_BOOTSTRAP_SENT;   /* ready for pairing_start */
-        return ESP_OK;
+    if (rec->pairing_state != WA_PAIR_IDLE && rec->pairing_state != WA_PAIR_DONE) {
+        ESP_LOGE(TAG, "Pairing exchange with this peer already in progress");
+        return ESP_ERR_INVALID_STATE;
     }
 
     /* Map wa_bootstrap_method_t to NAN bootstrap method bits */
@@ -162,70 +89,127 @@ esp_err_t wifi_aware_bootstrap_request(const char *device_name, wa_bootstrap_met
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    ESP_LOGI(TAG, "Sending bootstrap request: device=%s, pub_id=%u, method=0x%x",
-             device_name, peer->publish_id, selected_method);
+    ESP_LOGI(TAG, "Sending bootstrap request: peer="MACSTR", pub_id=%u, method=0x%x",
+             MAC2STR(rec->nmi), rec->publish_id, selected_method);
 
-    peer->pending_method = selected_method;
+    /* The bootstrap event only carries service ids, so seed them from the
+     * discovery record (initiator: our subscribe id, peer's publish id). */
+    rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
+    rec->own_svc_id = rec->subscribe_id;
+    rec->peer_svc_id = rec->publish_id;
+    rec->pending_method = selected_method;
 
     wifi_nan_pairing_bootstrap_req_t req = {0};
-    req.inst_id = peer->subscribe_id;
-    req.peer_inst_id = peer->publish_id;
-    memcpy(req.peer_mac, peer->nmi, ETH_ALEN);
+    req.inst_id = rec->subscribe_id;
+    req.peer_inst_id = rec->publish_id;
+    memcpy(req.peer_mac, rec->nmi, ETH_ALEN);
     req.selected_method = selected_method;
     req.status = WIFI_NAN_PAIRING_STATUS_ACCEPTED;
 
     esp_err_t ret = esp_wifi_nan_bootstrap_request(&req);
-    peer->pairing_state = (ret == ESP_OK) ? WA_PAIR_BOOTSTRAP_SENT : WA_PAIR_IDLE;
+    rec->pairing_state = (ret == ESP_OK) ? WA_PAIR_BOOTSTRAP_SENT : WA_PAIR_IDLE;
     return ret;
 }
 
-esp_err_t wifi_aware_set_credentials(union pairing_cred_t *cred)
+esp_err_t wifi_aware_pairing_bootstrap_respond(wa_peer_handle_t peer, bool accept)
 {
-    if (!cred) {
-        ESP_LOGE(TAG, "Credentials must not be NULL");
-        return ESP_ERR_INVALID_ARG;
+    wa_peer_rec_t *rec = wa_peer_lookup(peer);
+    if (rec == NULL) {
+        ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
+        return ESP_ERR_NOT_FOUND;
     }
-
-    wa_peer_rec_t *peer = find_sole_pending_peer(NAN_PAIRING_ROLE_RESPONDER,
-                                                 WA_PAIR_BOOTSTRAP_RCVD);
-    if (peer == NULL) {
-        ESP_LOGE(TAG, "No pending bootstrap context for responder credentials");
+    if (rec->pairing_state != WA_PAIR_BOOTSTRAP_RCVD) {
+        ESP_LOGE(TAG, "No pending bootstrap indication from this peer");
         return ESP_ERR_INVALID_STATE;
     }
 
-    return wa_start_nan_pairing(peer, NAN_PAIRING_ROLE_RESPONDER, cred);
+    ESP_LOGI(TAG, "Sending bootstrap response: %s", accept ? "ACCEPT" : "REJECT");
+
+    /* Responder (publisher) echoes PIN_CODE_DISPLAY as matched method
+     * when initiator selected PIN_CODE_KEYPAD */
+    wifi_nan_pairing_bootstrapping_resp_t resp = {0};
+    resp.inst_id = rec->own_svc_id;
+    resp.peer_inst_id = rec->peer_svc_id;
+    memcpy(resp.peer_mac, rec->nmi, ETH_ALEN);
+    resp.status = accept ? WIFI_NAN_PAIRING_STATUS_ACCEPTED
+                         : WIFI_NAN_PAIRING_STATUS_REJECTED;
+    if (accept) {
+        resp.matched_method = WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY;
+    }
+
+    esp_err_t ret = esp_wifi_nan_bootstrap_response(&resp);
+    if (!accept && ret == ESP_OK) {
+        rec->pairing_state = WA_PAIR_IDLE;
+    }
+    return ret;
 }
 
-esp_err_t wifi_aware_pairing_start(union pairing_cred_t *cred)
+esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_t *cred)
 {
-    if (!cred) {
+    if (cred == NULL) {
         ESP_LOGE(TAG, "Credentials must not be NULL");
         return ESP_ERR_INVALID_ARG;
     }
-
-    wa_peer_rec_t *peer = find_sole_pending_peer(NAN_PAIRING_ROLE_INITIATOR,
-                                                 WA_PAIR_BOOTSTRAP_SENT);
-    if (peer == NULL) {
-        ESP_LOGE(TAG, "No pending bootstrap context for initiator pairing");
+    wa_peer_rec_t *rec = wa_peer_lookup(peer);
+    if (rec == NULL) {
+        ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (rec->pairing_role != NAN_PAIRING_ROLE_INITIATOR ||
+        rec->pairing_state != WA_PAIR_BOOTSTRAP_SENT) {
+        ESP_LOGE(TAG, "No completed bootstrap exchange with this peer");
         return ESP_ERR_INVALID_STATE;
     }
 
-    return wa_start_nan_pairing(peer, NAN_PAIRING_ROLE_INITIATOR, cred);
+    return wa_start_nan_pairing(rec, NAN_PAIRING_ROLE_INITIATOR, cred, false);
 }
 
-ESP_EVENT_DEFINE_BASE(WA_EVENT);
-
-static void wa_post_bootstrap_complete_event(const wifi_nan_bootstrap_event_t *evt)
+esp_err_t wifi_aware_pairing_respond(wa_peer_handle_t peer, const wa_pairing_cred_t *cred)
 {
-    wa_event_bootstrap_complete_t out = {0};
+    if (cred == NULL) {
+        ESP_LOGE(TAG, "Credentials must not be NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+    wa_peer_rec_t *rec = wa_peer_lookup(peer);
+    if (rec == NULL) {
+        ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (rec->pairing_role != NAN_PAIRING_ROLE_RESPONDER ||
+        rec->pairing_state != WA_PAIR_BOOTSTRAP_RCVD) {
+        ESP_LOGE(TAG, "No pending bootstrap indication from this peer");
+        return ESP_ERR_INVALID_STATE;
+    }
 
-    out.status = evt->status;
-    out.reason_code = evt->reason_code;
-    memcpy(out.peer_nmi, evt->peer_nmi, ETH_ALEN);
-    out.bootstrap_method = evt->methods;
-    out.ssi_len = 0;
+    return wa_start_nan_pairing(rec, NAN_PAIRING_ROLE_RESPONDER, cred,
+                                rec->already_paired);
+}
 
-    esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_COMPLETED, &out, sizeof(out), portMAX_DELAY);
+esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer)
+{
+    wa_peer_rec_t *rec = wa_peer_lookup(peer);
+    if (rec == NULL) {
+        ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (!rec->already_paired) {
+        ESP_LOGE(TAG, "Peer is not already paired; run the bootstrap + pairing flow");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (rec->pairing_state == WA_PAIR_IN_PROGRESS) {
+        ESP_LOGE(TAG, "Pairing exchange with this peer already in progress");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* Verification runs on the cached NPK — no bootstrap, no credential.
+     * The initiator role and ids mirror the bootstrap-request seeding. */
+    rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
+    rec->own_svc_id = rec->subscribe_id;
+    rec->peer_svc_id = rec->publish_id;
+    rec->pending_method = 0;
+
+    wa_pairing_cred_t cred = {0};
+    return wa_start_nan_pairing(rec, NAN_PAIRING_ROLE_INITIATOR, &cred, true);
 }
 
 static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
@@ -237,36 +221,50 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
     if (evt->type == WIFI_NAN_NPBA_TYPE_REQUEST) {
         /* Responder side: track the exchange on a peer record (created here if
          * this publisher never saw the peer before). */
-        wa_peer_rec_t *peer = wa_peer_upsert_by_nmi(evt->peer_nmi);
-        if (peer == NULL) {
+        wa_peer_rec_t *rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
+        if (rec == NULL) {
             ESP_LOGE(TAG, "No peer slot for bootstrap request from "MACSTR,
                      MAC2STR(evt->peer_nmi));
             return;
         }
-        peer->pairing_role = NAN_PAIRING_ROLE_RESPONDER;
-        peer->pairing_state = WA_PAIR_BOOTSTRAP_RCVD;
-        peer->peer_svc_id = evt->peer_svc_id;
-        peer->own_svc_id = evt->own_svc_id;
-        peer->pending_method = evt->methods;
+        rec->pairing_role = NAN_PAIRING_ROLE_RESPONDER;
+        rec->pairing_state = WA_PAIR_BOOTSTRAP_RCVD;
+        rec->peer_svc_id = evt->peer_svc_id;
+        rec->own_svc_id = evt->own_svc_id;
+        rec->pending_method = evt->methods;
 
         wa_event_bootstrap_indication_t ind = {0};
-        ind.peer_svc_id = evt->peer_svc_id;
-        ind.own_svc_id = evt->own_svc_id;
-        memcpy(ind.peer_nmi, evt->peer_nmi, ETH_ALEN);
-        ind.selected_method = evt->methods;
+        ind.peer = wa_peer_handle(rec);
+        ind.method = (evt->methods & WIFI_NAN_BOOTSTRAP_PIN_CODE_KEYPAD)
+                         ? WA_BOOTSTRAP_PINCODE : WA_BOOTSTRAP_NONE;
 
         esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_INDICATION, &ind, sizeof(ind), portMAX_DELAY);
         return;
     }
 
     if (evt->type == WIFI_NAN_NPBA_TYPE_RESPONSE) {
-        wa_post_bootstrap_complete_event(evt);
+        /* Initiator side: bootstrap exchange finished. */
+        wa_peer_rec_t *rec = wa_peer_find_by_nmi(evt->peer_nmi);
+
+        wa_event_bootstrap_complete_t out = {0};
+        out.peer = (rec != NULL) ? wa_peer_handle(rec) : WA_PEER_NONE;
+        out.status = evt->status;
+        out.reason_code = evt->reason_code;
+        /* The response carries the responder's matched method (display side) */
+        out.method = (evt->methods & (WIFI_NAN_BOOTSTRAP_PIN_CODE_KEYPAD |
+                                      WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY))
+                         ? WA_BOOTSTRAP_PINCODE : WA_BOOTSTRAP_NONE;
+
+        if (rec != NULL && evt->status != WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
+            rec->pairing_state = WA_PAIR_IDLE;
+        }
+
+        esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_COMPLETED, &out, sizeof(out), portMAX_DELAY);
     }
 }
 
-/* Component-owned pairing-confirm handler: track per-peer completion.
- * (Apps currently still register for the raw WIFI_EVENT themselves; the
- * unified WA_EVENT for this arrives with the handle-based API.) */
+/* Component-owned pairing-confirm handler: track per-peer completion and
+ * re-post as WA_EVENT_PAIRING_CONFIRMED with the peer handle. */
 static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
                                        int32_t event_id, void *event_data)
 {
@@ -275,21 +273,27 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     }
     wifi_event_nan_pairing_complete_t *evt = (wifi_event_nan_pairing_complete_t *)event_data;
 
-    wa_peer_rec_t *peer = wa_peer_find_by_nmi(evt->peer_nmi);
-    if (peer == NULL) {
+    wa_peer_rec_t *rec = wa_peer_find_by_nmi(evt->peer_nmi);
+    if (rec == NULL) {
         ESP_LOGD(TAG, "Pairing confirm for unknown peer "MACSTR, MAC2STR(evt->peer_nmi));
         return;
     }
 
     if (evt->status == 0) {
-        peer->pairing_state = WA_PAIR_DONE;
-        peer->pub.already_paired = true;
+        rec->pairing_state = WA_PAIR_DONE;
+        rec->already_paired = true;
         ESP_LOGI(TAG, "Pairing confirmed with "MACSTR, MAC2STR(evt->peer_nmi));
     } else {
-        peer->pairing_state = WA_PAIR_IDLE;
+        rec->pairing_state = WA_PAIR_IDLE;
         ESP_LOGW(TAG, "Pairing failed with "MACSTR" (status=%u, reason=%u)",
                  MAC2STR(evt->peer_nmi), evt->status, evt->reason_code);
     }
+
+    wa_event_pairing_confirmed_t out = {0};
+    out.peer = wa_peer_handle(rec);
+    out.status = evt->status;
+    out.reason_code = evt->reason_code;
+    esp_event_post(WA_EVENT, WA_EVENT_PAIRING_CONFIRMED, &out, sizeof(out), portMAX_DELAY);
 }
 
 void wa_pairing_register_nan_callbacks(void)

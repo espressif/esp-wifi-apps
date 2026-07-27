@@ -15,22 +15,12 @@
 static const char *TAG = "wa_peer";
 
 static wa_peer_rec_t s_peers[WA_MAX_PEERS];
-
-/* Head of the newest-first chain of public bridge views (wa_peer_rec_t::pub).
- * The legacy discovery callback receives this chain; it is relinked on every
- * insert/free so the ->next / ->prev walk always covers exactly the in-use
- * records. */
-static wa_matched_peer_t *s_pub_head = NULL;
+static uint32_t s_seen_tick = 0;    /* upsert counter for oldest-first eviction */
 
 /* Pool mutations happen on the Wi-Fi event task; app tasks only read records
  * or free them through the stop paths. A single spinlock keeps slot
- * alloc/free and chain relinking consistent between the two. */
+ * alloc/free consistent between the two. */
 static portMUX_TYPE s_pool_lock = portMUX_INITIALIZER_UNLOCKED;
-
-static inline wa_peer_rec_t *rec_from_pub(wa_matched_peer_t *pub)
-{
-    return (wa_peer_rec_t *)((char *)pub - offsetof(wa_peer_rec_t, pub));
-}
 
 wa_peer_handle_t wa_peer_handle(const wa_peer_rec_t *rec)
 {
@@ -55,37 +45,6 @@ wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle)
     return rec;
 }
 
-static void pub_unlink(wa_peer_rec_t *rec)
-{
-    wa_matched_peer_t *pub = &rec->pub;
-    if (pub->prev != NULL) {
-        pub->prev->next = pub->next;
-    } else if (s_pub_head == pub) {
-        s_pub_head = pub->next;
-    }
-    if (pub->next != NULL) {
-        pub->next->prev = pub->prev;
-    }
-    pub->next = NULL;
-    pub->prev = NULL;
-}
-
-static void pub_push_head(wa_peer_rec_t *rec)
-{
-    wa_matched_peer_t *pub = &rec->pub;
-    pub->prev = NULL;
-    pub->next = s_pub_head;
-    if (s_pub_head != NULL) {
-        s_pub_head->prev = pub;
-    }
-    s_pub_head = pub;
-}
-
-void wa_peer_sync_pub(wa_peer_rec_t *rec)
-{
-    rec->pub.instance_name = (rec->instance_name[0] != '\0') ? rec->instance_name : NULL;
-}
-
 wa_peer_rec_t *wa_peer_find_by_nmi(const uint8_t nmi[ETH_ALEN])
 {
     if (nmi == NULL) {
@@ -99,52 +58,9 @@ wa_peer_rec_t *wa_peer_find_by_nmi(const uint8_t nmi[ETH_ALEN])
     return NULL;
 }
 
-wa_peer_rec_t *wa_peer_find_by_name(const char *name)
-{
-    if (name == NULL) {
-        return NULL;
-    }
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
-        wa_peer_rec_t *rec = &s_peers[i];
-        if (!rec->in_use) {
-            continue;
-        }
-        if (rec->instance_name[0] != '\0' && strcmp(rec->instance_name, name) == 0) {
-            return rec;
-        }
-#if WA_PAIRING_SUPPORTED
-        if (rec->pub.pairing_info.pairing_name[0] != '\0' &&
-            strcmp(rec->pub.pairing_info.pairing_name, name) == 0) {
-            return rec;
-        }
-#endif
-    }
-
-#if WA_PAIRING_SUPPORTED
-    /* Rematch stubs carry NMI/ids only; the app may still pass a cached
-     * instance name from the first discovery — accept the sole already-paired
-     * peer. (Goes away with the name-keyed public API.) */
-    wa_peer_rec_t *only = NULL;
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
-        if (!s_peers[i].in_use) {
-            continue;
-        }
-        if (only != NULL) {
-            return NULL;    /* more than one peer: ambiguous, no fallback */
-        }
-        only = &s_peers[i];
-    }
-    if (only != NULL && only->pub.already_paired) {
-        ESP_LOGI(TAG, "Resolved '%s' to sole already-paired peer", name);
-        return only;
-    }
-#endif
-    return NULL;
-}
-
 /* Caller holds s_pool_lock. Free slot, else evict the oldest peer with no
- * datapath and no pairing in flight (chain tail is oldest). Returns NULL when
- * nothing is reclaimable. */
+ * datapath and no pairing in flight. Returns NULL when nothing is
+ * reclaimable. */
 static wa_peer_rec_t *pool_alloc_locked(void)
 {
     for (int i = 0; i < WA_MAX_PEERS; i++) {
@@ -153,24 +69,25 @@ static wa_peer_rec_t *pool_alloc_locked(void)
         }
     }
 
-    wa_matched_peer_t *tail = s_pub_head;
-    while (tail != NULL && tail->next != NULL) {
-        tail = tail->next;
-    }
-    for (wa_matched_peer_t *p = tail; p != NULL; p = p->prev) {
-        wa_peer_rec_t *rec = rec_from_pub(p);
+    wa_peer_rec_t *oldest = NULL;
+    for (int i = 0; i < WA_MAX_PEERS; i++) {
+        wa_peer_rec_t *rec = &s_peers[i];
         bool busy = rec->connected || rec->ndp_id != 0;
 #if WA_PAIRING_SUPPORTED
         busy = busy || (rec->pairing_state != WA_PAIR_IDLE &&
                         rec->pairing_state != WA_PAIR_DONE);
 #endif
-        if (!busy) {
-            pub_unlink(rec);
-            rec->in_use = false;
-            return rec;
+        if (busy) {
+            continue;
+        }
+        if (oldest == NULL || (int32_t)(rec->last_seen - oldest->last_seen) < 0) {
+            oldest = rec;
         }
     }
-    return NULL;
+    if (oldest != NULL) {
+        oldest->in_use = false;
+    }
+    return oldest;
 }
 
 wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
@@ -182,6 +99,7 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
     portENTER_CRITICAL(&s_pool_lock);
     wa_peer_rec_t *rec = wa_peer_find_by_nmi(nmi);
     if (rec != NULL) {
+        rec->last_seen = ++s_seen_tick;
         portEXIT_CRITICAL(&s_pool_lock);
         return rec;
     }
@@ -201,13 +119,31 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
     rec->connect_sem = sem;
     rec->connect_status = -1;
     rec->in_use = true;
+    rec->last_seen = ++s_seen_tick;
     memcpy(rec->nmi, nmi, ETH_ALEN);
-    pub_push_head(rec);
     portEXIT_CRITICAL(&s_pool_lock);
 
     ESP_LOGD(TAG, "New peer record "MACSTR" (handle 0x%08lx)",
              MAC2STR(nmi), (unsigned long)wa_peer_handle(rec));
     return rec;
+}
+
+void wa_peer_fill_info(const wa_peer_rec_t *rec, wa_peer_info_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    strncpy(out->instance_name, rec->instance_name, sizeof(out->instance_name) - 1);
+    strncpy(out->service_name, rec->service_name, sizeof(out->service_name) - 1);
+    out->pairing_info = rec->pairing_info;
+    out->already_paired = rec->already_paired;
+#if WA_PAIRING_SUPPORTED
+    out->paired = (rec->pairing_state == WA_PAIR_DONE);
+#endif
+    out->connected = rec->connected;
+    out->pairing_setup_enabled = rec->pairing_setup_enabled;
+    out->caching_enabled = rec->caching_enabled;
+    out->selected_method = rec->selected_method;
+    out->mode = rec->mode;
+    memcpy(out->nmi, rec->nmi, ETH_ALEN);
 }
 
 void wa_peer_free(wa_peer_rec_t *rec)
@@ -216,24 +152,14 @@ void wa_peer_free(wa_peer_rec_t *rec)
         return;
     }
     portENTER_CRITICAL(&s_pool_lock);
-    pub_unlink(rec);
     rec->in_use = false;
     rec->connect_status = -1;
     portEXIT_CRITICAL(&s_pool_lock);
 
-    /* Fail-fast any connect blocked on this peer (e.g. service stopped while a
-     * datapath request was in flight). */
+    /* Fail-fast any connect blocked on this peer (e.g. session stopped while
+     * a datapath request was in flight). */
     if (rec->connect_sem != NULL) {
         xSemaphoreGive(rec->connect_sem);
-    }
-}
-
-void wa_peer_free_by_subscribe_id(uint8_t subscribe_id)
-{
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
-        if (s_peers[i].in_use && s_peers[i].subscribe_id == subscribe_id) {
-            wa_peer_free(&s_peers[i]);
-        }
     }
 }
 
@@ -247,7 +173,6 @@ void wa_peer_pool_reset(void)
         s_peers[i].gen = gen;   /* handles from before deinit stay dead after re-init */
         s_peers[i].connect_sem = sem;
     }
-    s_pub_head = NULL;
     portEXIT_CRITICAL(&s_pool_lock);
 }
 
