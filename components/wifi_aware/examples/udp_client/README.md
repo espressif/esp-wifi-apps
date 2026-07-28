@@ -3,14 +3,14 @@
 | Supported Targets | ESP32 | ESP32-C5 | ESP32-C61 | ESP32-S2 | ESP32-S31 |
 | ----------------- | ----- | -------- | --------- | -------- | --------- |
 
-Subscriber side of the [`wifi_aware`](../../../components/wifi_aware/) UDP demo. This example discovers the
+Subscriber side of the [`wifi_aware`](../../) UDP demo. This example discovers the
 `ESP-Demo` / `_esp-demo._udp` service advertised by `udp_server`, runs the PIN-code bootstrap + pairing
 exchange, resolves the peer's IPv6 link-local address + port, then periodically sends a UDP message and
 reads the echoed reply. All NAN protocol handling lives in `example_wifi_aware.c`; `udp_client.c` only
 does the UDP socket work.
 
 See [`../README.md`](../README.md) for how this example pairs with `udp_server`, and the
-[`wifi_aware` README](../../../components/wifi_aware/README.md) for the component API.
+[`wifi_aware` README](../../README.md) for the component API.
 
 ## Flow
 
