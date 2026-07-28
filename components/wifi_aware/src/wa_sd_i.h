@@ -45,6 +45,11 @@ void wa_sd_cleanup_resources(void);
 void wa_pairing_register_nan_callbacks(void);
 void wa_pairing_unregister_nan_callbacks(void);
 
+/* True when the advertise session owning own_svc_id currently accepts new
+ * pairing (its pairing window is open). Unknown sessions return true so
+ * subscriber-side exchanges are never blocked. Defined in wa_sd.c. */
+bool wa_sd_advertise_pairable(uint8_t own_svc_id);
+
 /**
  * @brief Pick a pairing bootstrap method compatible with our security config
  *

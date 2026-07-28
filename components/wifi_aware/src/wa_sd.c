@@ -144,6 +144,10 @@ typedef struct {
     /* Advertise role */
     char hostname[64];              /* SRV target hostname */
     uint16_t port;                  /* Service port */
+    uint32_t ttl;                   /* Publish TTL in seconds (0 = until stopped) */
+    wa_pairing_info_t pairing_info; /* TXT identity while the pairing window is open */
+    bool has_pairing_info;
+    bool pairing_mode_active;       /* Pairing window open: TXT in SSI + DCEA Pairing Setup=1 */
 
     /* Discover role */
     wa_discovery_cb_t callback;             /* Live match callback (invoked per match) */
@@ -565,29 +569,23 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
 }
 
 /**
- * @brief Parse SSI for SRV/AAAA record from NDP confirm event
- *
- * This function parses the Service Specific Info from a NDP confirm event,
- * extracts the SRV record information (port and hostname).
+ * @brief Parse SSI for the SRV record (transport port) from an NDP confirm
+ *        or Follow-up response
  *
  * @param ssi Service Specific Info buffer
  * @param ssi_len Length of SSI buffer
  * @param port_out Output pointer to store port number
- * @param hostname_out Output buffer to store hostname (caller must allocate)
- * @param hostname_len Maximum length of hostname buffer
  * @return ESP_OK on success, error code otherwise
  */
 static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
-                                        uint16_t *port_out, char *hostname_out, size_t hostname_len)
+                                        uint16_t *port_out)
 {
     if (ssi == NULL || ssi_len == 0) {
         ESP_LOGE(TAG, "Invalid SSI data");
         return ESP_ERR_INVALID_ARG;
     }
 
-    /* Initialize outputs */
     if (port_out) *port_out = 0;
-    if (hostname_out && hostname_len > 0) hostname_out[0] = '\0';
 
     /* Skip the wifi_nan_wfa_ssi_t header (OUI + proto) */
     uint16_t offset = sizeof(wifi_nan_wfa_ssi_t);
@@ -597,7 +595,6 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
     }
 
     bool port_found = false;
-    bool hostname_found = false;
 
     while (offset + 3 <= ssi_len) {  /* Need at least 3 bytes for TLV header */
         uint8_t sub_attr_id = ssi[offset];
@@ -612,37 +609,21 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
 
         const uint8_t *value = &ssi[offset];
 
-        /* Extract the sub-attributes we're interested in */
-        switch (sub_attr_id) {
-            case GSP_SUBATTR_TRANSPORT_PORT:
-                if (port_out && value_len == 2) {
-                    *port_out = value[0] | (value[1] << 8);
-                    port_found = true;
-                    ESP_LOGI(TAG, "Found Transport Port: %u", *port_out);
-                }
-                break;
-
-            case GSP_SUBATTR_INSTANCE_NAME:
-                if (hostname_out && hostname_len > 0) {
-                    size_t copy_len = (value_len < hostname_len - 1) ? value_len : (hostname_len - 1);
-                    memcpy(hostname_out, value, copy_len);
-                    hostname_out[copy_len] = '\0';
-                    hostname_found = true;
-                    ESP_LOGI(TAG, "Found Hostname: %s", hostname_out);
-                }
-                break;
-
-            default:
-                ESP_LOGD(TAG, "Skipping sub-attribute ID 0x%02X (len=%u)", sub_attr_id, value_len);
-                break;
+        if (sub_attr_id == GSP_SUBATTR_TRANSPORT_PORT) {
+            if (port_out && value_len == 2) {
+                *port_out = value[0] | (value[1] << 8);
+                port_found = true;
+                ESP_LOGI(TAG, "Found Transport Port: %u", *port_out);
+            }
+        } else {
+            ESP_LOGD(TAG, "Skipping sub-attribute ID 0x%02X (len=%u)", sub_attr_id, value_len);
         }
 
         offset += value_len;
     }
 
-    if (!port_found || !hostname_found) {
-        ESP_LOGW(TAG, "SRV record parsing incomplete: port_found=%d, hostname_found=%d",
-                 port_found, hostname_found);
+    if (!port_found) {
+        ESP_LOGW(TAG, "SRV record parsing incomplete: no transport port");
     }
 
     return ESP_OK;
@@ -651,35 +632,32 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
 /**
  * @brief Create SSI for PTR record (Publish/Subscribe instance)
  *
- * This creates the Service Specific Info for a PTR response containing:
- * - Service Name (optional, DNS-SD Service Type)
- * - Instance Name (DNS-SD Instance Name)
- * - TextInfo (TXT record fields)
+ * Per the Apple Wi-Fi Aware guideline, no device-identifying information goes
+ * on the air outside an active pairing window:
+ * - Service Name (DNS-SD service type — not device-identifying) is always
+ *   included for GSP interop.
+ * - Instance Name is NEVER included.
+ * - TextInfo (vendorName/modelName/pairingName) is included only while the
+ *   publisher's pairing window is open (caller passes txt accordingly).
  *
  * @param service_name DNS-SD Service Type (e.g., "_ipp._tcp")
- * @param instance_name DNS-SD Instance Name (e.g., "My Cool Printer")
- * @param txt TXT record buffer (already formatted per RFC 6763)
+ * @param txt TXT record buffer (already formatted per RFC 6763), NULL if none
  * @param txt_len Length of TXT record buffer
  * @param ssi_out Output buffer for SSI (caller must free)
  * @param ssi_len_out Output length of SSI
  * @return ESP_OK on success, error code otherwise
  */
-static esp_err_t get_ssi_for_ptr_record(const char *service_name, const char *instance_name,
+static esp_err_t get_ssi_for_ptr_record(const char *service_name,
                                         const uint8_t *txt, uint16_t txt_len,
-                                        wa_security_mode_t mode,
                                         uint8_t **ssi_out, uint16_t *ssi_len_out)
 {
-    if (instance_name == NULL || ssi_out == NULL || ssi_len_out == NULL) {
+    if (service_name == NULL || ssi_out == NULL || ssi_len_out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
     /* Allocate buffer for SSI */
-    uint16_t ssi_len = sizeof(wifi_nan_wfa_ssi_t);
-
-    if (mode == WA_SEC_OPEN || mode == WA_SEC_PWD) {
-        ssi_len += strlen(service_name) + GSP_SUBATTR_HDR_LEN
-                   + strlen(instance_name) + GSP_SUBATTR_HDR_LEN;
-    }
+    uint16_t ssi_len = sizeof(wifi_nan_wfa_ssi_t)
+                       + strlen(service_name) + GSP_SUBATTR_HDR_LEN;
 
     if (txt && txt_len > 0)
         ssi_len += txt_len + GSP_SUBATTR_HDR_LEN;
@@ -694,17 +672,10 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name, const char *in
 
     ssi_ptr += add_ssi_gsp_attr(ssi_ptr);
 
-    if (mode == WA_SEC_OPEN || mode == WA_SEC_PWD) {
-        /* Add Service Name sub-attribute */
-        ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_SERVICE_NAME,
-                                   service_name, strlen(service_name));
+    ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_SERVICE_NAME,
+                               service_name, strlen(service_name));
 
-        /* Add Instance Name sub-attribute */
-        ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_INSTANCE_NAME,
-                                  instance_name, strlen(instance_name));
-    }
-
-    /* Add TextInfo sub-attribute if TXT records provided */
+    /* Add TextInfo sub-attribute if TXT records provided (pairing window) */
     if (txt && txt_len > 0) {
         ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_TEXTINFO,
                                    txt, txt_len);
@@ -713,8 +684,8 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name, const char *in
     *ssi_out = ssi;
     *ssi_len_out = ssi_len;
 
-    ESP_LOGI(TAG, "Created PTR record SSI: service=%s, instance=%s, len=%u",
-             service_name ? service_name : "NULL", instance_name, ssi_len);
+    ESP_LOGI(TAG, "Created PTR record SSI: service=%s, txt_len=%u, len=%u",
+             service_name, txt_len, ssi_len);
 
     return ESP_OK;
 }
@@ -775,12 +746,10 @@ static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
     return ESP_OK;
 }
 
-#if WA_PAIRING_SUPPORTED
-static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t publish_id,
-                                              uint8_t subscribe_id, bool ndpe_support,
-                                              wa_bootstrap_method_t selected_method,
-                                              wa_security_mode_t mode);
-#endif
+static esp_err_t wa_sd_add_bare_peer(const uint8_t nmi[6], uint8_t publish_id,
+                                     uint8_t subscribe_id, bool ndpe_support,
+                                     wa_bootstrap_method_t selected_method,
+                                     wa_security_mode_t mode, bool already_paired);
 
 /**
  * @brief Event handler for NAN service match
@@ -853,21 +822,24 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
             return;
         }
         matched = new_record;
-    }
+    } else {
+        /* SSI-less match — normal for Apple-style publishers outside their
+         * pairing window (no device info on the air) and for already-paired
+         * rematches after a subscribe restart. Seed a bare peer record so
+         * pairing/verify/NDP work; names stay empty. */
+        bool already_paired = false;
 #if WA_PAIRING_SUPPORTED
-    /* After stop/restart subscribe, an already-paired rematch often has no SSI
-     * (no PTR/instance name). Seed a minimal peer record so PASN verify/NDP work. */
-    else if (evt->already_paired) {
-        esp_err_t ret = wa_sd_add_paired_rematch_peer(evt->pub_if_mac, evt->publish_id,
-                                                       evt->subscribe_id, ndpe_support,
-                                                       method, mode);
+        already_paired = evt->already_paired;
+#endif
+        esp_err_t ret = wa_sd_add_bare_peer(evt->pub_if_mac, evt->publish_id,
+                                            evt->subscribe_id, ndpe_support,
+                                            method, mode, already_paired);
         if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to add already-paired rematch peer: %s", esp_err_to_name(ret));
+            ESP_LOGE(TAG, "Failed to add bare peer record: %s", esp_err_to_name(ret));
             return;
         }
         matched = wa_peer_find_by_nmi(evt->pub_if_mac);
     }
-#endif
 
     if (matched != NULL) {
         /* Record the peer's DCEA capabilities and remember which service
@@ -928,19 +900,19 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
     }
 }
 
-#if WA_PAIRING_SUPPORTED
 /**
- * Re-subscribe service match for an already paired peer may carry no SSI (no PTR
- * in the match frame). Create a minimal peer record so pairing/NDP can proceed.
+ * Service match with no SSI: seed a minimal peer record (Apple-style
+ * publishers outside their pairing window, or an already-paired rematch after
+ * a subscribe restart) so pairing/verify/NDP can proceed.
  */
-static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t publish_id,
-                                              uint8_t subscribe_id, bool ndpe_support,
-                                              wa_bootstrap_method_t selected_method,
-                                              wa_security_mode_t mode)
+static esp_err_t wa_sd_add_bare_peer(const uint8_t nmi[6], uint8_t publish_id,
+                                     uint8_t subscribe_id, bool ndpe_support,
+                                     wa_bootstrap_method_t selected_method,
+                                     wa_security_mode_t mode, bool already_paired)
 {
     wa_peer_rec_t *record = wa_peer_upsert_by_nmi(nmi);
     if (record == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate peer record for already-paired rematch");
+        ESP_LOGE(TAG, "Failed to allocate bare peer record");
         return ESP_ERR_NO_MEM;
     }
 
@@ -949,13 +921,12 @@ static esp_err_t wa_sd_add_paired_rematch_peer(const uint8_t nmi[6], uint8_t pub
     record->ndpe_support = ndpe_support;
     record->selected_method = selected_method;
     record->mode = mode;
-    record->already_paired = true;
+    record->already_paired = already_paired;
 
-    ESP_LOGI(TAG, "Added already-paired rematch peer: publish_id=%u, subscribe_id=%u",
-             publish_id, subscribe_id);
+    ESP_LOGI(TAG, "Added bare peer record: publish_id=%u, subscribe_id=%u, already_paired=%d",
+             publish_id, subscribe_id, already_paired);
     return ESP_OK;
 }
-#endif
 
 /**
  * @brief Event handler for NAN receive (follow-up messages)
@@ -972,9 +943,10 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     }
 
     wifi_event_nan_receive_t *evt = (wifi_event_nan_receive_t *)event_data;
-    
+
     if (evt->ssi_len == 0) {
-        ESP_LOGD(TAG, "Received follow-up from Peer "MACSTR" without SSI", MAC2STR(evt->peer_if_mac));
+        ESP_LOGD(TAG, "Received follow-up from Peer "MACSTR" without SSI [Our ID: %d, Peer ID: %d]",
+                 MAC2STR(evt->peer_if_mac), evt->inst_id, evt->peer_inst_id);
         return;
     }
 
@@ -992,7 +964,8 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     uint8_t oui_wfa[WIFI_OUI_LEN] = {0x50, 0x6F, 0x9A};
     
     if (memcmp(wfa_ssi->wfa_oui, oui_wfa, WIFI_OUI_LEN) != 0) {
-        ESP_LOGD(TAG, "Follow-up SSI is not WFA-defined, ignoring");
+        ESP_LOGD(TAG, "Follow-up SSI is not WFA-defined (starts %02x:%02x:%02x), ignoring",
+                 evt->ssi[0], evt->ssi[1], evt->ssi[2]);
         return;
     }
 
@@ -1048,10 +1021,9 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
         return;
     }
 
-    /* Parse SRV record (port and hostname) */
+    /* Parse SRV record (port) */
     uint16_t port = 0;
-    char hostname[64] = {0};
-    esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port, hostname, sizeof(hostname));
+    esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to parse SRV record from follow-up: %s", esp_err_to_name(ret));
         return;
@@ -1059,11 +1031,9 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
 
     /* Store in PTR record */
     ptr_record->port = port;
-    strncpy(ptr_record->hostname, hostname, sizeof(ptr_record->hostname) - 1);
-    ptr_record->hostname[sizeof(ptr_record->hostname) - 1] = '\0';
     ptr_record->srv_received = true;
 
-    ESP_LOGI(TAG, "Received SRV record via Follow-up: host=%s, port=%u", ptr_record->hostname, ptr_record->port);
+    ESP_LOGI(TAG, "Received SRV record via Follow-up: port=%u", ptr_record->port);
 }
 
 /**
@@ -1207,25 +1177,22 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
 
             /* Check if SRV record was already received via Follow-up */
             if (found_record->srv_received) {
-                ESP_LOGI(TAG, "SRV record already received via Follow-up: host=%s, port=%u",
-                         found_record->hostname, found_record->port);
+                ESP_LOGI(TAG, "SRV record already received via Follow-up: port=%u",
+                         found_record->port);
             } else if (evt->ssi_len > 0) {
                 /* Parse SRV/AAAA record from SSI */
                 uint16_t port = 0;
-                char hostname[64] = {0};
 
                 ESP_LOGD(TAG, "Parsing SRV record from NDP Confirm SSI:");
                 ESP_LOG_BUFFER_HEXDUMP(TAG, evt->ssi, evt->ssi_len, ESP_LOG_DEBUG);
 
-                esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port, hostname, sizeof(hostname));
+                esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port);
                 if (ret == ESP_OK) {
                     found_record->port = port;
-                    strncpy(found_record->hostname, hostname, sizeof(found_record->hostname) - 1);
-                    found_record->hostname[sizeof(found_record->hostname) - 1] = '\0';
                     found_record->srv_received = true;
 
-                    ESP_LOGI(TAG, "Stored SRV Record from NDP Confirm: host=%s, port=%u",
-                             found_record->hostname, found_record->port);
+                    ESP_LOGI(TAG, "Stored SRV Record from NDP Confirm: port=%u",
+                             found_record->port);
                 } else {
                     ESP_LOGE(TAG, "Failed to parse SRV record: %s", esp_err_to_name(ret));
                 }
@@ -1240,8 +1207,8 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
 
             /* SRV record should have been received via Follow-up */
             if (found_record->srv_received) {
-                ESP_LOGI(TAG, "SRV record already received via Follow-up: host=%s, port=%u",
-                         found_record->hostname, found_record->port);
+                ESP_LOGI(TAG, "SRV record already received via Follow-up: port=%u",
+                         found_record->port);
             } else {
                 ESP_LOGW(TAG, "No SRV record available (Follow-up may not have completed)");
             }
@@ -1727,6 +1694,197 @@ esp_err_t wifi_aware_peer_get_info(wa_peer_handle_t peer, wa_peer_info_t *out)
     return ESP_OK;
 }
 
+#if WA_PAIRING_SUPPORTED
+/**
+ * @brief Build an RFC 6763 TXT buffer from pairing_info
+ *        (vendorName / modelName / pairingName). Caller frees *txt_out.
+ */
+static esp_err_t wa_build_pairing_txt(const wa_pairing_info_t *pinfo,
+                                      uint8_t **txt_out, uint16_t *txt_len_out)
+{
+    static const struct { const char *key; size_t off; } pi_keys[] = {
+        {"vendorName",  offsetof(wa_pairing_info_t, vendor_name)},
+        {"modelName",   offsetof(wa_pairing_info_t, model_name)},
+        {"pairingName", offsetof(wa_pairing_info_t, pairing_name)},
+    };
+
+    *txt_out = NULL;
+    *txt_len_out = 0;
+
+    uint16_t txt_len = 0;
+    for (size_t i = 0; i < sizeof(pi_keys) / sizeof(pi_keys[0]); i++) {
+        const char *val = (const char *)pinfo + pi_keys[i].off;
+        if (val[0] != '\0') {
+            txt_len += 1 + strlen(pi_keys[i].key) + 1 + strlen(val);
+        }
+    }
+    if (txt_len == 0) {
+        return ESP_OK;
+    }
+
+    uint8_t *txt = calloc(1, txt_len);
+    if (txt == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate TXT buffer");
+        return ESP_ERR_NO_MEM;
+    }
+
+    uint16_t offset = 0;
+    for (size_t i = 0; i < sizeof(pi_keys) / sizeof(pi_keys[0]); i++) {
+        const char *val = (const char *)pinfo + pi_keys[i].off;
+        if (val[0] == '\0') continue;
+        size_t key_len = strlen(pi_keys[i].key);
+        size_t val_len = strlen(val);
+        txt[offset++] = (uint8_t)(key_len + 1 + val_len);
+        memcpy(&txt[offset], pi_keys[i].key, key_len);
+        offset += key_len;
+        txt[offset++] = '=';
+        memcpy(&txt[offset], val, val_len);
+        offset += val_len;
+    }
+
+    *txt_out = txt;
+    *txt_len_out = txt_len;
+    return ESP_OK;
+}
+#endif /* WA_PAIRING_SUPPORTED */
+
+/**
+ * @brief (Re-)publish an advertise service entirely from its context
+ *
+ * Built from ctx state so wifi_aware_pairing_mode_set() can cancel and
+ * re-publish the service with a different pairing-window state under the
+ * same session handle.
+ */
+static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
+{
+    /* Configure NAN publish parameters. Android subscribers default to passive
+     * subscribe (they never transmit queries), so Android compat mode must
+     * broadcast unsolicited publish SDFs in every DW; solicited-only would
+     * leave both sides silent. */
+    wifi_nan_publish_cfg_t publish_cfg = {
+        .type = WA_ANDROID_COMPAT ? NAN_PUBLISH_UNSOLICITED
+                                  : NAN_PUBLISH_SOLICITED,
+        .datapath_reqd = 1,
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+        .ndp_resp_needed = 1,
+        .ttl = ctx->ttl, /* TTL in seconds */
+#endif
+    };
+    strncpy(publish_cfg.service_name, ctx->service_name, sizeof(publish_cfg.service_name) - 1);
+
+    /* security_cfg points to a params struct on this stack;
+     * esp_wifi_nan_publish_service() copies its contents. */
+#if WA_SECURE_NDP_SUPPORTED
+    wifi_nan_discovery_security_params_t sec_params = {0};
+    /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
+     * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
+     * Actual key exchange is gated on the peer also advertising support in its
+     * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
+     * advertise them in Android compat mode. */
+    if (!WA_ANDROID_COMPAT) {
+        sec_params.group_data_prot = 1;
+        sec_params.group_mgmt_prot = 1;
+    }
+#if WA_PAIRING_SUPPORTED
+    wifi_nan_pairing_cfg_t pairing_cfg = {0};
+#endif
+#endif
+
+    const wa_dp_security_cfg_t *security = &ctx->security;
+    if (security->mode != WA_SEC_OPEN) {
+#if WA_SECURE_NDP_SUPPORTED
+        if (security->mode == WA_SEC_PWD) {
+            sec_params.num_credentials = 1;
+            /* Fill Shared Key based security paramters */
+            sec_params.creds[0].csid = WIFI_NAN_CSID_NCS_SK_128;
+            sec_params.creds[0].use_pmk = false;
+            strncpy(sec_params.creds[0].passphrase, security->pwd.password,
+                    sizeof(sec_params.creds[0].passphrase) - 1);
+        }
+#if WA_PAIRING_SUPPORTED
+        else if (security->mode == WA_SEC_PIN_PAIRING ||
+                 security->mode == WA_SEC_BOTH_PWD_PIN_PAIRING) {
+            int cred = 0;
+            if (security->mode == WA_SEC_BOTH_PWD_PIN_PAIRING) {
+                /* Shared Key based credential alongside pairing */
+                sec_params.creds[0].csid = WIFI_NAN_CSID_NCS_SK_128;
+                sec_params.creds[0].use_pmk = false;
+                strncpy(sec_params.creds[0].passphrase, security->pwd.password,
+                        sizeof(sec_params.creds[0].passphrase) - 1);
+                cred = 1;
+            }
+            /* Public Key based credential, no passphrase needed */
+            sec_params.creds[cred].csid = WIFI_NAN_CSID_NCS_PK_PASN_128;
+            sec_params.creds[cred].use_pmk = false;
+            sec_params.num_credentials = cred + 1;
+
+            /* DCEA bits (Apple model): Pairing Setup follows the pairing
+             * window; NPK/NIK caching stays on so previously-paired peers can
+             * verify even while the window is closed. */
+            pairing_cfg.pairing_setup = ctx->pairing_mode_active ? 1 : 0;
+            pairing_cfg.npk_nik_caching = security->pairing.caching_enabled ? 1 : 0;
+            pairing_cfg.bootstrapping_methods = WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY;
+            publish_cfg.pairing = &pairing_cfg;
+
+            ESP_LOGI(TAG, "Pairing (mode=%d): setup=%d, caching=%d, method=PIN_CODE_DISPLAY",
+                     security->mode, pairing_cfg.pairing_setup, pairing_cfg.npk_nik_caching);
+        } else {
+            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
+            return ESP_ERR_INVALID_ARG;
+        }
+#else
+        else {
+            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
+            return ESP_ERR_INVALID_ARG;
+        }
+#endif
+        publish_cfg.security_reqd = 1;
+        publish_cfg.security_cfg = &sec_params;
+#else
+        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
+        return ESP_ERR_NOT_SUPPORTED;
+#endif
+    }
+
+    /* TXT device info (vendorName/modelName/pairingName) goes on the air ONLY
+     * while the pairing window is open (Apple Wi-Fi Aware guideline). */
+    uint8_t *txt_buf = NULL;
+    uint16_t txt_buf_len = 0;
+#if WA_PAIRING_SUPPORTED
+    if (ctx->has_pairing_info && ctx->pairing_mode_active) {
+        esp_err_t ret = wa_build_pairing_txt(&ctx->pairing_info, &txt_buf, &txt_buf_len);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+    }
+#endif
+
+    esp_err_t ret = get_ssi_for_ptr_record(ctx->service_name, txt_buf, txt_buf_len,
+                                           &publish_cfg.ssi, &publish_cfg.ssi_len);
+    free(txt_buf);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to create SSI for PTR record");
+        return ret;
+    }
+
+    /* Publish the NAN service (the stack copies cfg and SSI content) */
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
+    uint8_t pub_id = esp_wifi_nan_publish_service(&publish_cfg, true /* ndp_resp_needed */);
+#else
+    uint8_t pub_id = esp_wifi_nan_publish_service(&publish_cfg);
+#endif
+    free(publish_cfg.ssi);
+
+    if (pub_id == 0) {
+        ESP_LOGE(TAG, "Failed to publish NAN service");
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "NAN service published successfully (ID: %d, service: %s, port: %u, pairable: %d)",
+             pub_id, ctx->service_name, ctx->port, ctx->pairing_mode_active);
+    return ESP_OK;
+}
+
 esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t *out_session)
 {
     if (out_session != NULL) {
@@ -1765,206 +1923,107 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
     ESP_LOGI(TAG, "Starting advertisement: host=%s, instance=%s, service=%s.%s, port=%u, timeout=%lu s",
              hostname, instance_name, service_type, proto_str, port, timeout);
 
-    /* Configure NAN publish parameters. Android subscribers default to passive
-     * subscribe (they never transmit queries), so Android compat mode must
-     * broadcast unsolicited publish SDFs in every DW; solicited-only would
-     * leave both sides silent. */
-    wifi_nan_publish_cfg_t publish_cfg = {
-        .type = WA_ANDROID_COMPAT ? NAN_PUBLISH_UNSOLICITED
-                                  : NAN_PUBLISH_SOLICITED,
-        .datapath_reqd = 1,
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
-        .ndp_resp_needed = 1,
-        .ttl = timeout, /* TTL in seconds */
-#endif
-    };
-    (void)timeout; /* Suppress unused warning for ESP-IDF <= 6.0.0 */
-    /* security_cfg is now a pointer to a discovery params struct that lives on
-     * the stack here; esp_wifi_nan_publish_service() copies its contents.
-     * These types only exist in IDF builds with secure NDP / pairing enabled. */
-#if WA_SECURE_NDP_SUPPORTED
-    wifi_nan_discovery_security_params_t sec_params = {0};
-    /* Advertise group-addressed data (GTK) and management (IGTK/BIGTK) protection
-     * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
-     * Actual key exchange is gated on the peer also advertising support in its
-     * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
-     * advertise them in Android compat mode. */
-    if (!WA_ANDROID_COMPAT) {
-        sec_params.group_data_prot = 1;
-        sec_params.group_mgmt_prot = 1;
-    }
-#if WA_PAIRING_SUPPORTED
-    wifi_nan_pairing_cfg_t pairing_cfg = {0};
-#endif
-#endif
-
-    if (security && security->mode != WA_SEC_OPEN) {
-#if WA_SECURE_NDP_SUPPORTED
-        if (security->mode == WA_SEC_PWD) {
-            sec_params.num_credentials = 1;
-            /* Fill Shared Key based security paramters */
-            sec_params.creds[0].csid = WIFI_NAN_CSID_NCS_SK_128;
-            sec_params.creds[0].use_pmk = false;
-            strncpy(sec_params.creds[0].passphrase, security->pwd.password,
-                    sizeof(sec_params.creds[0].passphrase) - 1);
-        }
-#if WA_PAIRING_SUPPORTED
-        else if (security->mode == WA_SEC_PIN_PAIRING) {
-            sec_params.num_credentials = 1;
-            /* Fill Public Key based security paramters, no passphrase needed */
-            sec_params.creds[0].csid = WIFI_NAN_CSID_NCS_PK_PASN_128;
-            sec_params.creds[0].use_pmk = false;
-            pairing_cfg.pairing_setup = 1;
-            pairing_cfg.npk_nik_caching = security->pairing.caching_enabled ? 1 : 0;
-            pairing_cfg.bootstrapping_methods = WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY;
-            publish_cfg.pairing = &pairing_cfg;
-
-            ESP_LOGI(TAG, "Pairing enabled (mode=%d): setup=1, caching=%d, method=PIN_CODE_DISPLAY",
-                     security->mode, pairing_cfg.npk_nik_caching);
-        } else if (security->mode == WA_SEC_BOTH_PWD_PIN_PAIRING) {
-            sec_params.num_credentials = 2;
-            /* Fill Shared Key based security paramters */
-            sec_params.creds[0].csid = WIFI_NAN_CSID_NCS_SK_128;
-            sec_params.creds[0].use_pmk = false;
-            strncpy(sec_params.creds[0].passphrase, security->pwd.password,
-                    sizeof(sec_params.creds[0].passphrase) - 1);
-
-            /* Fill Public Key based security paramters */
-            sec_params.creds[1].csid = WIFI_NAN_CSID_NCS_PK_PASN_128;
-            sec_params.creds[1].use_pmk = false;
-            pairing_cfg.pairing_setup = 1;
-            pairing_cfg.npk_nik_caching = security->pairing.caching_enabled ? 1 : 0;
-            pairing_cfg.bootstrapping_methods = WIFI_NAN_BOOTSTRAP_PIN_CODE_DISPLAY;
-            publish_cfg.pairing = &pairing_cfg;
-
-            ESP_LOGI(TAG, "Pairing enabled (mode=%d): setup=1, caching=%d, method=PIN_CODE_DISPLAY + Passphrase",
-                     security->mode, pairing_cfg.npk_nik_caching);
-        } else {
-            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
-            return ESP_ERR_INVALID_ARG;
-        }
-#else
-        else {
-            ESP_LOGE(TAG, "Unsupported security mode %d", security->mode);
-            return ESP_ERR_INVALID_ARG;
-        }
-#endif
-        publish_cfg.security_reqd = 1;
-        publish_cfg.security_cfg = &sec_params;
-#else
-        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
-        return ESP_ERR_NOT_SUPPORTED;
-#endif
-    }
-    /* Build DNS-SD service name with a leading underscore (e.g., "_http._tcp") */
-    int len = snprintf(publish_cfg.service_name, ESP_WIFI_MAX_SVC_NAME_LEN, "_%s.%s", service_type, proto_str);
-    if (len < 0 || len >= ESP_WIFI_MAX_SVC_NAME_LEN) {
-        ESP_LOGE(TAG, "Service name too long");
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    char *service_name = publish_cfg.service_name;
-
-    /* Build RFC 6763 TXT buffer from pairing_info (vendorName / modelName / pairingName) */
-    uint8_t *txt_buf = NULL;
-    uint16_t txt_buf_len = 0;
-
-#if WA_PAIRING_SUPPORTED
-    const wa_pairing_info_t *pinfo = cfg->pairing_info;
-    if (pinfo != NULL) {
-        static const struct { const char *key; size_t off; } pi_keys[] = {
-            {"vendorName",  offsetof(wa_pairing_info_t, vendor_name)},
-            {"modelName",   offsetof(wa_pairing_info_t, model_name)},
-            {"pairingName", offsetof(wa_pairing_info_t, pairing_name)},
-        };
-
-        for (size_t i = 0; i < sizeof(pi_keys) / sizeof(pi_keys[0]); i++) {
-            const char *val = (const char *)pinfo + pi_keys[i].off;
-            if (val[0] != '\0') {
-                txt_buf_len += 1 + strlen(pi_keys[i].key) + 1 + strlen(val);
-            }
-        }
-
-        if (txt_buf_len > 0) {
-            txt_buf = calloc(1, txt_buf_len);
-            if (txt_buf == NULL) {
-                ESP_LOGE(TAG, "Failed to allocate TXT buffer");
-                return ESP_ERR_NO_MEM;
-            }
-
-            uint16_t offset = 0;
-            for (size_t i = 0; i < sizeof(pi_keys) / sizeof(pi_keys[0]); i++) {
-                const char *val = (const char *)pinfo + pi_keys[i].off;
-                if (val[0] == '\0') continue;
-                size_t key_len = strlen(pi_keys[i].key);
-                size_t val_len = strlen(val);
-                txt_buf[offset++] = (uint8_t)(key_len + 1 + val_len);
-                memcpy(&txt_buf[offset], pi_keys[i].key, key_len);
-                offset += key_len;
-                txt_buf[offset++] = '=';
-                memcpy(&txt_buf[offset], val, val_len);
-                offset += val_len;
-            }
-        }
-    }
-#endif
-
-    /* Create SSI for PTR record using helper function */
-    wa_security_mode_t mode = (security != NULL) ? security->mode : WA_SEC_OPEN;
-    esp_err_t ret = get_ssi_for_ptr_record(service_name, instance_name, txt_buf, txt_buf_len,
-                                           mode, &publish_cfg.ssi, &publish_cfg.ssi_len);
-
-    /* Free TXT buffer as it's no longer needed */
-    if (txt_buf != NULL) {
-        free(txt_buf);
-    }
-
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to create SSI for PTR record");
-        return ret;
-    }
-
-    /* Publish the NAN service */
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
-    uint8_t pub_id = esp_wifi_nan_publish_service(&publish_cfg, true /* ndp_resp_needed */);
-#else
-    uint8_t pub_id = esp_wifi_nan_publish_service(&publish_cfg);
-#endif
-
-    if (pub_id == 0) {
-        ESP_LOGE(TAG, "Failed to publish NAN service");
-        return ESP_FAIL;
-    }
-
-    /* Store this advertise service in a context slot. The hostname/port are
-     * needed to answer Follow-up SRV queries (legacy peers without NDPE) and to
-     * build the SRV record in NDP responses. */
+    /* Fill the context first: the publish parameters are built entirely from
+     * it (wa_publish_ctx), so the service can be re-published later with a
+     * different pairing-window state. */
     wa_service_ctx_t *ctx = wa_ctx_alloc();
     if (ctx == NULL) {
         ESP_LOGE(TAG, "No free service slot (max %d services)", ESP_WIFI_NAN_MAX_SVC_SUPPORTED);
-        esp_wifi_nan_cancel_service(pub_id);
         return ESP_ERR_NO_MEM;
     }
     ctx->role = WA_ROLE_ADVERTISE;
     ctx->port = port;
+    ctx->ttl = timeout;
     if (security != NULL) {
         ctx->security = *security;
     }
     strncpy(ctx->hostname, hostname, sizeof(ctx->hostname) - 1);
-    ctx->hostname[sizeof(ctx->hostname) - 1] = '\0';
-    strncpy(ctx->service_name, service_name, sizeof(ctx->service_name) - 1);
-    ctx->service_name[sizeof(ctx->service_name) - 1] = '\0';
     strncpy(ctx->instance_name, instance_name, sizeof(ctx->instance_name) - 1);
-    ctx->instance_name[sizeof(ctx->instance_name) - 1] = '\0';
+    int len = snprintf(ctx->service_name, sizeof(ctx->service_name), "_%s.%s",
+                       service_type, proto_str);
+    if (len < 0 || len >= (int)sizeof(ctx->service_name)) {
+        ESP_LOGE(TAG, "Service name too long");
+        ctx->in_use = false;
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (cfg->pairing_info != NULL) {
+        ctx->pairing_info = *cfg->pairing_info;
+        ctx->has_pairing_info = true;
+    }
+    /* The pairing window starts open when the service is pairable, preserving
+     * plug-and-pair behavior for headless devices. Strict-Apple applications
+     * should call wifi_aware_pairing_mode_set(session, false) right after
+     * advertising and open the window only on user action. */
+    ctx->pairing_mode_active = (ctx->security.mode == WA_SEC_PIN_PAIRING ||
+                                ctx->security.mode == WA_SEC_BOTH_PWD_PIN_PAIRING);
+
+    esp_err_t ret = wa_publish_ctx(ctx);
+    if (ret != ESP_OK) {
+        ctx->in_use = false;
+        return ret;
+    }
 
     if (out_session != NULL) {
         *out_session = wa_session_handle_of(ctx);
     }
-
-    ESP_LOGI(TAG, "NAN service published successfully (ID: %d, service: %s, port: %u)",
-             pub_id, service_name, port);
     return ESP_OK;
 }
+
+#if WA_PAIRING_SUPPORTED
+esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable)
+{
+    wa_service_ctx_t *ctx = wa_session_lookup(session);
+    if (ctx == NULL || ctx->role != WA_ROLE_ADVERTISE) {
+        ESP_LOGW(TAG, "No active advertisement for session 0x%08lx", (unsigned long)session);
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (ctx->security.mode != WA_SEC_PIN_PAIRING &&
+        ctx->security.mode != WA_SEC_BOTH_PWD_PIN_PAIRING) {
+        ESP_LOGE(TAG, "Session is not pairable (security mode %d)", ctx->security.mode);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (ctx->pairing_mode_active == enable) {
+        return ESP_OK;
+    }
+
+    /* The SSI and the DCEA Pairing Setup bit are baked into the publish, so
+     * flip the window by cancelling and re-publishing under the same session
+     * handle. Peers and datapaths are unaffected. */
+    uint8_t svc_id = 0;
+    int num_peers = 0;
+    char svc_name[ESP_WIFI_MAX_SVC_NAME_LEN] = {0};
+    strncpy(svc_name, ctx->service_name, sizeof(svc_name) - 1);
+    esp_err_t ret = esp_wifi_nan_get_own_svc_info(&svc_id, svc_name, &num_peers);
+    if (ret != ESP_OK || svc_id == 0) {
+        ESP_LOGE(TAG, "Could not resolve own service '%s': %s",
+                 ctx->service_name, esp_err_to_name(ret));
+        return (ret != ESP_OK) ? ret : ESP_ERR_NOT_FOUND;
+    }
+    ret = esp_wifi_nan_cancel_service(svc_id);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to cancel service for republish: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    ctx->pairing_mode_active = enable;
+    ret = wa_publish_ctx(ctx);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Republish failed; advertisement is down");
+        ctx->in_use = false;
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "Pairing window %s for %s", enable ? "OPEN" : "CLOSED", ctx->service_name);
+    return ESP_OK;
+}
+
+bool wa_sd_advertise_pairable(uint8_t own_svc_id)
+{
+    wa_service_ctx_t *ctx = wa_ctx_resolve(own_svc_id, WA_ROLE_ADVERTISE);
+    /* Unknown session: don't block (subscriber-side exchanges resolve no ctx) */
+    return (ctx == NULL) || ctx->pairing_mode_active;
+}
+#endif
 
 /**
  * @brief Tear down a service: end active datapaths, cancel the NAN service,

@@ -84,7 +84,6 @@ typedef struct wa_peer_rec {
     uint8_t ndp_id;
     ip6_addr_t ipv6_addr;
     uint16_t port;
-    char hostname[64];
     bool ndpe_support;
     bool srv_received;
     bool connected;

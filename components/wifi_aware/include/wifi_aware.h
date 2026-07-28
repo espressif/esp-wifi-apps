@@ -484,6 +484,32 @@ esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_
 esp_err_t wifi_aware_pairing_respond(wa_peer_handle_t peer, const wa_pairing_cred_t *cred);
 
 /**
+ * @brief Open or close an advertise session's pairing window
+ *
+ * Models Apple's temporary pairing mode. While the window is OPEN the
+ * publish carries the TXT device info (vendorName/modelName/pairingName)
+ * in its SSI and advertises DCEA Pairing Setup = 1, accepting new pairing
+ * requests. While CLOSED, no device info is on the air, Pairing Setup = 0,
+ * and incoming bootstrap requests are auto-rejected — only previously
+ * paired peers can connect (via pairing verification; NPK/NIK caching
+ * stays advertised).
+ *
+ * The window starts OPEN when the session was advertised with a pairing
+ * security mode (plug-and-pair default for headless devices). Apple-strict
+ * applications should close it immediately after advertising and open it
+ * only on user action.
+ *
+ * Implemented by cancelling and re-publishing the NAN service under the
+ * same session handle; established datapaths and peers are unaffected.
+ *
+ * @param session Advertise session handle
+ * @param enable  true to open the pairing window, false to close it
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
+ *         ESP_ERR_INVALID_STATE if the session is not pairable
+ */
+esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable);
+
+/**
  * @brief Re-authenticate an already-paired peer via PASN pairing verification
  *
  * Valid only for peers with already_paired set (NIRA resolved against a

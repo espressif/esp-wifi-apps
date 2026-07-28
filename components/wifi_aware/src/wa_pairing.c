@@ -219,6 +219,21 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
     }
 
     if (evt->type == WIFI_NAN_NPBA_TYPE_REQUEST) {
+        /* Pairing window closed: reject new pairing attempts without
+         * involving the application (Apple model — a publisher not in
+         * pairing mode shall not accept new pairing). */
+        if (!wa_sd_advertise_pairable(evt->own_svc_id)) {
+            ESP_LOGW(TAG, "Rejecting bootstrap request from "MACSTR": pairing window closed",
+                     MAC2STR(evt->peer_nmi));
+            wifi_nan_pairing_bootstrapping_resp_t resp = {0};
+            resp.inst_id = evt->own_svc_id;
+            resp.peer_inst_id = evt->peer_svc_id;
+            memcpy(resp.peer_mac, evt->peer_nmi, ETH_ALEN);
+            resp.status = WIFI_NAN_PAIRING_STATUS_REJECTED;
+            esp_wifi_nan_bootstrap_response(&resp);
+            return;
+        }
+
         /* Responder side: track the exchange on a peer record (created here if
          * this publisher never saw the peer before). */
         wa_peer_rec_t *rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
