@@ -135,7 +135,7 @@ Add the component dependency to your project's `main/idf_component.yml`:
 ```yaml
 dependencies:
   espressif/wifi_aware:
-    version: "^0.1"
+    version: "^0.0.1"
 ```
 
 Or clone this repository and add the `components` directory to your `EXTRA_COMPONENT_DIRS`.
