@@ -10,9 +10,9 @@
       reason: not supported yet
 
 # UDP Client example
-examples/wifi_aware/udp_client:
+components/wifi_aware/examples/udp_client:
   <<: *default_rules
 
 # UDP Server example
-examples/wifi_aware/udp_server:
+components/wifi_aware/examples/udp_server:
   <<: *default_rules

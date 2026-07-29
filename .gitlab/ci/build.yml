@@ -30,13 +30,13 @@ variables:
     - |
       SERVICE_SUFFIX=$(od -An -N1 -tx1 /dev/urandom | tr -d ' ')
       echo "Using Wi-Fi Aware service type suffix: ${SERVICE_SUFFIX}"
-      for cfg in examples/wifi_aware/udp_server/sdkconfig.defaults \
-                 examples/wifi_aware/udp_client/sdkconfig.defaults; do
+      for cfg in components/wifi_aware/examples/udp_server/sdkconfig.defaults \
+                 components/wifi_aware/examples/udp_client/sdkconfig.defaults; do
         echo "CONFIG_EXAMPLE_SERVICE_TYPE=\"ESP-Demo-${SERVICE_SUFFIX}\"" >> "$cfg"
       done
   script:
     - pip install idf-build-apps
-    - idf-build-apps build -p examples --recursive
+    - idf-build-apps build -p components/wifi_aware/examples --recursive
 
 build:idf-v5.2:
   extends: .build_template

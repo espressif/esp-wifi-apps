@@ -1,6 +1,6 @@
 # Wi-Fi Aware (NAN) UDP Examples
 
-These examples demonstrate the [`wifi_aware`](../../components/wifi_aware/) component:
+These examples demonstrate the [`wifi_aware`](../) component:
 zero-configuration service discovery and data exchange over Wi-Fi Aware (NAN -
 Neighbor Awareness Networking), without an access point or router. Communication
 uses IPv6 link-local addresses over a secured NAN datapath.
@@ -49,16 +49,16 @@ the host, and the ESP-IDF environment exported (`. $IDF_PATH/export.sh`).
 
 ```bash
 # 1. From the repo root, install the test dependencies.
-python -m pip install -r examples/wifi_aware/requirements.txt
+python -m pip install -r components/wifi_aware/examples/requirements.txt
 
 # 2. Build both examples for your target. idf-build-apps writes each one to
 #    build_<target>_default, which is what the test flashes.
 pip install idf-build-apps
-idf-build-apps build -p examples --recursive --target esp32s2
+idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32s2
 
 # 3. Run the test (from the repo root). conftest.py sets --count 2, bench ports
 #    (/dev/esp-s2-dut0|/dev/esp-s2-dut1), and --erase-all when not passed.
-pytest -s examples/wifi_aware/pytest_udp_wifi_aware.py \
+pytest -s components/wifi_aware/examples/pytest_udp_wifi_aware.py \
   --target esp32s2 \
   --build-dir build_esp32s2_default
 ```

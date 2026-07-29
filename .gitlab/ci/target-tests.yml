@@ -28,10 +28,10 @@ target_test:udp_wifi_aware:
     # when the pipeline is created; re-run the pipeline after labelling).
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)target_tests(,|$)/'
   script:
-    - pip install -r examples/wifi_aware/requirements.txt
+    - pip install -r components/wifi_aware/examples/requirements.txt
     # requirements.txt pins esptool 4.x; v6.0 artifacts need esptool 5 flasher_args.
     - pip install "esptool~=5.3"
-    - pytest examples/wifi_aware/pytest_udp_wifi_aware.py
+    - pytest components/wifi_aware/examples/pytest_udp_wifi_aware.py
         --count 2
         --target esp32s2
         --port "/dev/esp-s2-dut0|/dev/esp-s2-dut1"
