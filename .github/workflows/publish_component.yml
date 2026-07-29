@@ -4,17 +4,38 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - "components/wifi_aware/**"
+      - ".github/workflows/publish_component.yml"
 
 jobs:
+  validate_components:
+    name: Validate component archive
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate wifi_aware component
+        uses: espressif/upload-components-ci-action@v2
+        with:
+          components: "wifi_aware: components/wifi_aware"
+          namespace: espressif
+          api_token: ${{ secrets.IDF_COMPONENT_API_TOKEN }}
+          dry_run: true
+
   upload_components:
     name: Upload component to ESP Component Registry
     runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
 
       - name: Upload wifi_aware component to component service
-        uses: espressif/upload-components-ci-action@v1
+        uses: espressif/upload-components-ci-action@v2
         with:
-          directories: components/wifi_aware
+          components: "wifi_aware: components/wifi_aware"
           namespace: espressif
           api_token: ${{ secrets.IDF_COMPONENT_API_TOKEN }}
+          skip_pre_release: true
