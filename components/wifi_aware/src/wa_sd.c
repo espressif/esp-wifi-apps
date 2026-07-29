@@ -982,7 +982,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
             return;
         }
 
-        ESP_LOGI(TAG, "SRV query received (empty GSP), responding with SRV record (host=%s, port=%u)",
+        ESP_LOGI(TAG, "SRV query received (empty GSP), responding with SRV record (service=%s, port=%u)",
                  pub_info->hostname, pub_info->port);
 
         /* Create and send SRV record */
@@ -1108,7 +1108,7 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to respond to NDP request: %s", esp_err_to_name(ret));
         } else {
-            ESP_LOGI(TAG, "Accepted NDP from ESP peer "MACSTR" with SRV record (host=%s, port=%u)",
+            ESP_LOGI(TAG, "Accepted NDP from ESP peer "MACSTR" with SRV record (service=%s, port=%u)",
                      MAC2STR(evt->peer_nmi), pub_info->service_name, port);
         }
         return;
@@ -1196,7 +1196,9 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
                 } else {
                     ESP_LOGE(TAG, "Failed to parse SRV record: %s", esp_err_to_name(ret));
                 }
-            } else {
+            } else if (found_record->connect_pending) {
+                /* Only the connecting side needs the peer's SRV record; an
+                 * inbound NDP (we are the publisher) naturally has none. */
                 ESP_LOGW(TAG, "No SRV record available (not received via Follow-up or NDP)");
             }
 #else
@@ -1209,7 +1211,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
             if (found_record->srv_received) {
                 ESP_LOGI(TAG, "SRV record already received via Follow-up: port=%u",
                          found_record->port);
-            } else {
+            } else if (found_record->connect_pending) {
                 ESP_LOGW(TAG, "No SRV record available (Follow-up may not have completed)");
             }
 #endif
@@ -1572,7 +1574,9 @@ static esp_err_t wa_send_ndp_request(wa_peer_rec_t *rec)
     }
 
     rec->ndp_id = (uint8_t)ndp_id;
-    ESP_LOGI(TAG, "NDP request sent (ndp_id=%u)", rec->ndp_id);
+    /* Debug level: the NDP-confirm event often lands before this call returns,
+     * so at INFO this line would print after "Datapath established". */
+    ESP_LOGD(TAG, "NDP request sent (ndp_id=%u)", rec->ndp_id);
     return ESP_OK;
 }
 
