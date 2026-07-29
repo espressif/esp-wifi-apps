@@ -290,8 +290,23 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
 
     wa_peer_rec_t *rec = wa_peer_find_by_nmi(evt->peer_nmi);
     if (rec == NULL) {
-        ESP_LOGD(TAG, "Pairing confirm for unknown peer "MACSTR, MAC2STR(evt->peer_nmi));
-        return;
+        /* Responder-side PASN verification is handled entirely inside the
+         * driver (Auth1 + NIRA against the cached NPK) with no bootstrap or
+         * app call first, so a returning peer may have no record yet. Seed
+         * one so the application still gets a usable handle. */
+        if (evt->status != 0) {
+            ESP_LOGD(TAG, "Pairing failure for unknown peer "MACSTR", ignoring",
+                     MAC2STR(evt->peer_nmi));
+            return;
+        }
+        rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
+        if (rec == NULL) {
+            ESP_LOGE(TAG, "No peer slot for pairing confirm from "MACSTR,
+                     MAC2STR(evt->peer_nmi));
+            return;
+        }
+        ESP_LOGI(TAG, "Seeded peer record for driver-verified peer "MACSTR,
+                 MAC2STR(evt->peer_nmi));
     }
 
     if (evt->status == 0) {
