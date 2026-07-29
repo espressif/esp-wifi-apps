@@ -928,7 +928,16 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
 
     /*
      * If publisher doesn't support NDPE, send Follow-up with empty GSP to request SRV record.
+     *
+     * Skipped in Android compat mode: follow-up exchanges are unreliable against
+     * Android peers, so the datapath is initiated directly after discovery and
+     * the SRV record (transport port) is taken from the NDP confirm SSI instead.
      */
+    if (s_compat_mode == WA_COMPAT_ANDROID) {
+        ESP_LOGI(TAG, "Android compat mode: skipping SRV Follow-up, proceeding directly to NDP");
+        return;
+    }
+
     if (!ndpe_support) {
         ESP_LOGI(TAG, "Publisher doesn't support NDPE, sending Follow-up to request SRV record");
 
