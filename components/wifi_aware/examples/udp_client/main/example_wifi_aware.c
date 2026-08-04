@@ -56,12 +56,6 @@ static volatile esp_err_t s_connect_status = ESP_FAIL;
  * called idempotently (both the connect loop and the BOOT button may call it). */
 static bool s_wa_running = false;
 
-#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
-/* Set by the BOOT button (example_wifi_aware_request_repair); consumed by the
- * next example_wifi_aware_connect() to erase cached pairing credentials. */
-static bool s_pending_erase = false;
-#endif
-
 /* Latch the connect result and wake a blocked example_wifi_aware_connect(). Safe
  * to call from event-handler context: it only signals a semaphore. */
 static void signal_connect_result(esp_err_t status)
@@ -219,7 +213,7 @@ static void wifi_aware_discovery_callback(wa_session_handle_t session, wa_peer_h
 }
 
 esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
-                                     uint32_t *out_netif_index)
+                                     uint32_t *out_netif_index, bool erase)
 {
     /* Self-clean: a previous session may still be initialised (a failed connect
      * or a datapath that just dropped), so tear it down and re-init NAN fresh.
@@ -227,10 +221,10 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
     example_wifi_aware_stop();
 
 #if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
-    const bool erase_old = s_pending_erase;
-    s_pending_erase = false;
+    const bool erase_old = erase;
 #else
     const bool erase_old = false;
+    (void)erase;
 #endif
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
@@ -372,17 +366,13 @@ esp_err_t example_wifi_aware_stop(void)
  * links against this whenever pairing is compiled in, including Android-compat
  * builds, where the button still restarts the service (nothing to re-pair). */
 #if CONFIG_ESP_WIFI_NAN_PAIRING
-void example_wifi_aware_request_repair(bool erase_previous_pairing)
+void example_wifi_aware_request_pairing(void)
 {
-#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
-    s_pending_erase = erase_previous_pairing;
-#else
-    (void)erase_previous_pairing;
-#endif
     /* Unblock a connect that may be mid-flight, then drop NAN. Tearing down the
      * datapath makes the running socket error out so the app's connect loop
-     * calls example_wifi_aware_connect() again and re-establishes (re-pairing if
-     * requested). */
+     * calls example_wifi_aware_connect() again and re-establishes (re-pairing
+     * when the button latched an erase request — the loop consumes it via
+     * pair_button_consume_erase_request()). */
     signal_connect_result(ESP_ERR_INVALID_STATE);
     example_wifi_aware_stop();
 }
