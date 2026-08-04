@@ -82,7 +82,7 @@ static void bootstrap_indication_event_handler(void *arg, esp_event_base_t event
     }
 
     wa_pairing_cred_t cred = { .pincode = s_pairing_pin };
-    err = wifi_aware_pairing_respond(evt->peer, &cred);
+    err = wifi_aware_pairing_set_credentials(evt->peer, &cred);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to arm pairing credentials: %s", esp_err_to_name(err));
     }

@@ -213,7 +213,7 @@ esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_
     return wa_start_nan_pairing(peer, rec, NAN_PAIRING_ROLE_INITIATOR, cred, false);
 }
 
-esp_err_t wifi_aware_pairing_respond(wa_peer_handle_t peer, const wa_pairing_cred_t *cred)
+esp_err_t wifi_aware_pairing_set_credentials(wa_peer_handle_t peer, const wa_pairing_cred_t *cred)
 {
     if (cred == NULL) {
         ESP_LOGE(TAG, "Credentials must not be NULL");

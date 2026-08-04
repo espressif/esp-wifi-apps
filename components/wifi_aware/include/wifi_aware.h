@@ -277,8 +277,7 @@ typedef enum {
     WA_EVENT_DATAPATH_CONNECTED,    /**< NDP up and endpoint resolved (both roles) */
     WA_EVENT_DATAPATH_DISCONNECTED, /**< NDP terminated, or an outbound datapath request was
                                          rejected by the peer */
-    WA_EVENT_SESSION_STOPPED,       /**< Advertise/discover session ended (stop call or a
-                                         failed pairing-window republish) */
+    WA_EVENT_SESSION_STOPPED,       /**< Advertise/discover session ended (stop call) */
 } wa_event_id_t;
 
 /** @brief Argument for WA_EVENT_PEER_LOST */
@@ -365,7 +364,13 @@ typedef struct {
                                      wifi_aware_advertise_stop() is called. */
     const wa_dp_security_cfg_t *security;   /**< Datapath security; NULL for open */
     const wa_pairing_info_t *pairing_info;  /**< Pairing identity for the TXT record; NULL if unused.
-                                                 Ignored when pairing is disabled. */
+                                                 Ignored when pairing is disabled. On the air only
+                                                 while the session is pairable: a session advertised
+                                                 with a pairing security mode carries this TXT info
+                                                 in its SSI and DCEA Pairing Setup = 1 for its whole
+                                                 lifetime; non-pairable sessions advertise neither
+                                                 and auto-reject incoming bootstrap requests without
+                                                 an event (a non-pairable device is silent). */
 } wa_publish_cfg_t;
 
 /**
@@ -427,8 +432,10 @@ esp_err_t wifi_aware_advertise_stop(wa_session_handle_t session);
 /**
  * @brief Discover services matching a descriptor
  *
- * Matched peers are delivered to the callback as opaque handles; use the
- * handle for pairing and connection.
+ * Matched peers are delivered to wa_subscribe_cfg_t::callback (required —
+ * the only match-delivery mechanism) as opaque handles; use the handle for
+ * pairing and connection. Everything after the match (pairing progress,
+ * datapath lifecycle, peer loss) arrives as WA_EVENT notifications.
  *
  * @param[in]  cfg         Discovery configuration
  * @param[out] out_session Handle of the new discover session (can be NULL)
@@ -500,9 +507,11 @@ esp_err_t wifi_aware_pairing_bootstrap_respond(wa_peer_handle_t peer, bool accep
 esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_t *cred);
 
 /**
- * @brief Arm the responder credential and start the PASN responder
+ * @brief Set the pairing credential for a peer and start the PASN responder
  *
- * Call from the WA_EVENT_BOOTSTRAP_INDICATION handler after
+ * Nothing is transmitted by this call: it arms the credential the peer must
+ * match in the PASN exchange it is about to initiate. Call from the
+ * WA_EVENT_BOOTSTRAP_INDICATION handler after
  * wifi_aware_pairing_bootstrap_respond(peer, true). Completion is signalled
  * by WA_EVENT_PAIRING_CONFIRMED.
  *
@@ -512,40 +521,7 @@ esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_
  *         ESP_ERR_NOT_FOUND for a stale handle, ESP_ERR_INVALID_STATE if no
  *         accepted bootstrap indication is pending for this peer
  */
-esp_err_t wifi_aware_pairing_respond(wa_peer_handle_t peer, const wa_pairing_cred_t *cred);
-
-/**
- * @brief Open or close an advertise session's pairing window
- *
- * Models Apple's temporary pairing mode. While the window is OPEN the
- * publish carries the TXT device info (vendorName/modelName/pairingName)
- * in its SSI and advertises DCEA Pairing Setup = 1, accepting new pairing
- * requests. While CLOSED, no device info is on the air, Pairing Setup = 0,
- * and incoming bootstrap requests are auto-rejected — only previously
- * paired peers can connect (via pairing verification; NPK/NIK caching
- * stays advertised).
- *
- * The window starts OPEN when the session was advertised with a pairing
- * security mode (plug-and-pair default for headless devices). Apple-strict
- * applications should close it immediately after advertising and open it
- * only on user action.
- *
- * Implemented by cancelling and re-publishing the NAN service under the
- * same session handle; established datapaths and peers are unaffected.
- *
- * Bootstrap requests rejected by a closed window are NOT reported to the
- * application (no event): a closed device is silent, per the Apple model.
- *
- * If the republish fails the advertisement is genuinely down: the session
- * is stopped (WA_EVENT_SESSION_STOPPED posted, handle invalidated) and the
- * error returned.
- *
- * @param[in] session Advertise session handle
- * @param[in] enable  true to open the pairing window, false to close it
- * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
- *         ESP_ERR_INVALID_STATE if the session is not pairable
- */
-esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable);
+esp_err_t wifi_aware_pairing_set_credentials(wa_peer_handle_t peer, const wa_pairing_cred_t *cred);
 
 /**
  * @brief Re-authenticate an already-paired peer via PASN pairing verification

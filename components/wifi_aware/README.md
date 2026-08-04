@@ -44,7 +44,7 @@ wifi_aware_discover(cfg, &session)          wifi_aware_advertise(cfg, &session)
   -> discovery callback(peer, info)
      first time:                              WA_EVENT_BOOTSTRAP_INDICATION(peer)
        pairing_bootstrap_request(peer)          pairing_bootstrap_respond(peer, true)
-       WA_EVENT_BOOTSTRAP_COMPLETED(peer)       pairing_respond(peer, &cred)
+       WA_EVENT_BOOTSTRAP_COMPLETED(peer)       pairing_set_credentials(peer, &cred)
        pairing_start(peer, &cred)
      already_paired:
        pairing_verify(peer)
@@ -68,20 +68,21 @@ pattern.
 
 ## Pairing window
 
-A pairable advertise session models Apple's temporary pairing mode
-(`wifi_aware_pairing_mode_set(session, enable)`):
+Whether an advertise session accepts new pairing follows its publish config:
 
-- **Open** (the default at advertise time — plug-and-pair for headless
-  devices): the TXT device info (`vendorName`/`modelName`/`pairingName`) is
-  in the SSI and DCEA Pairing Setup = 1; new peers may bootstrap.
-- **Closed**: no device-identifying info on the air, Pairing Setup = 0, and
-  the component silently auto-rejects incoming bootstrap requests (no event —
-  a closed device is silent). Previously paired peers still reconnect via
-  NIRA recognition + `wifi_aware_pairing_verify()`, since NPK/NIK caching
-  stays advertised.
+- **Pairable** (advertised with `WA_SEC_PIN_PAIRING` or
+  `WA_SEC_BOTH_PWD_PIN_PAIRING` — plug-and-pair for headless devices): the
+  TXT device info (`vendorName`/`modelName`/`pairingName`) is in the SSI and
+  DCEA Pairing Setup = 1; new peers may bootstrap.
+- **Non-pairable**: no device-identifying info on the air, Pairing Setup = 0,
+  and the component silently auto-rejects incoming bootstrap requests (no
+  event — a non-pairable device is silent). Previously paired peers still
+  reconnect via NIRA recognition + `wifi_aware_pairing_verify()`, since
+  NPK/NIK caching stays advertised.
 
-Apple-guideline applications should close the window right after
-`wifi_aware_advertise()` and open it only on user action (button press).
+Toggling the window at runtime on a live session (Apple's temporary pairing
+mode) is planned future work; today the window state is fixed for the
+session's lifetime.
 
 ## Examples
 
@@ -142,7 +143,7 @@ wa_session_handle_t session;
 wifi_aware_advertise(&pub_cfg, &session);
 
 /* WA_EVENT_BOOTSTRAP_INDICATION -> wifi_aware_pairing_bootstrap_respond(peer, true)
- *                                + wifi_aware_pairing_respond(peer, &cred);
+ *                                + wifi_aware_pairing_set_credentials(peer, &cred);
  * WA_EVENT_DATAPATH_CONNECTED   -> client is connected. */
 ```
 

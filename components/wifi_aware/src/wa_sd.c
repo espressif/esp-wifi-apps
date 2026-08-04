@@ -1952,11 +1952,10 @@ static esp_err_t wa_build_pairing_txt(const wa_pairing_info_t *pinfo,
 #endif /* WA_PAIRING_SUPPORTED */
 
 /**
- * @brief (Re-)publish an advertise service entirely from its context
+ * @brief Publish an advertise service entirely from its context
  *
- * Built from ctx state so wifi_aware_pairing_mode_set() can cancel and
- * re-publish the service with a different pairing-window state under the
- * same session handle.
+ * All publish parameters derive from ctx state alone, so a future republish
+ * path (e.g. runtime pairing-window toggling) can reuse it unchanged.
  */
 static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
 {
@@ -2127,8 +2126,7 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
              hostname, instance_name, service_type, proto_str, port, timeout);
 
     /* Fill the context first: the publish parameters are built entirely from
-     * it (wa_publish_ctx), so the service can be re-published later with a
-     * different pairing-window state. */
+     * it (wa_publish_ctx). */
     wa_api_lock();
     wa_service_ctx_t *ctx = wa_ctx_alloc();
     if (ctx == NULL) {
@@ -2156,10 +2154,10 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
         ctx->pairing_info = *cfg->pairing_info;
         ctx->has_pairing_info = true;
     }
-    /* The pairing window starts open when the service is pairable, preserving
-     * plug-and-pair behavior for headless devices. Strict-Apple applications
-     * should call wifi_aware_pairing_mode_set(session, false) right after
-     * advertising and open the window only on user action. */
+    /* The pairing window follows the publish config: open for the session's
+     * lifetime when the service is pairable (plug-and-pair for headless
+     * devices), closed otherwise. Runtime toggling (Apple's temporary
+     * pairing mode) is future work. */
     ctx->pairing_mode_active = (ctx->security.mode == WA_SEC_PIN_PAIRING ||
                                 ctx->security.mode == WA_SEC_BOTH_PWD_PIN_PAIRING);
 
@@ -2178,65 +2176,6 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
 }
 
 #if WA_PAIRING_SUPPORTED
-esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable)
-{
-    wa_api_lock();
-    wa_service_ctx_t *ctx = wa_session_lookup(session);
-    if (ctx == NULL || ctx->role != WA_ROLE_ADVERTISE) {
-        wa_api_unlock();
-        ESP_LOGW(TAG, "No active advertisement for session 0x%08lx", (unsigned long)session);
-        return ESP_ERR_NOT_FOUND;
-    }
-    if (ctx->security.mode != WA_SEC_PIN_PAIRING &&
-        ctx->security.mode != WA_SEC_BOTH_PWD_PIN_PAIRING) {
-        wa_api_unlock();
-        ESP_LOGE(TAG, "Session is not pairable (security mode %d)", ctx->security.mode);
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (ctx->pairing_mode_active == enable) {
-        wa_api_unlock();
-        return ESP_OK;
-    }
-
-    /* The SSI and the DCEA Pairing Setup bit are baked into the publish, so
-     * flip the window by cancelling and re-publishing under the same session
-     * handle. Peers and datapaths are unaffected. */
-    uint8_t svc_id = 0;
-    int num_peers = 0;
-    char svc_name[ESP_WIFI_MAX_SVC_NAME_LEN] = {0};
-    strncpy(svc_name, ctx->service_name, sizeof(svc_name) - 1);
-    esp_err_t ret = esp_wifi_nan_get_own_svc_info(&svc_id, svc_name, &num_peers);
-    if (ret != ESP_OK || svc_id == 0) {
-        wa_api_unlock();
-        ESP_LOGE(TAG, "Could not resolve own service '%s': %s",
-                 ctx->service_name, esp_err_to_name(ret));
-        return (ret != ESP_OK) ? ret : ESP_ERR_NOT_FOUND;
-    }
-    ret = esp_wifi_nan_cancel_service(svc_id);
-    if (ret != ESP_OK) {
-        wa_api_unlock();
-        ESP_LOGE(TAG, "Failed to cancel service for republish: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    ctx->pairing_mode_active = enable;
-    ret = wa_publish_ctx(ctx);
-    if (ret != ESP_OK) {
-        /* The old publish is gone and the new one failed: the advertisement
-         * is genuinely down, so run the full session teardown (owned peers
-         * freed, WA_EVENT_SESSION_STOPPED posted, slot released) instead of
-         * silently killing the handle. */
-        ESP_LOGE(TAG, "Republish failed; stopping advertise session");
-        wa_service_stop(ctx);
-        wa_api_unlock();
-        return ret;
-    }
-
-    ESP_LOGI(TAG, "Pairing window %s for %s", enable ? "OPEN" : "CLOSED", ctx->service_name);
-    wa_api_unlock();
-    return ESP_OK;
-}
-
 bool wa_sd_advertise_pairable(uint8_t own_svc_id)
 {
     wa_service_ctx_t *ctx = wa_ctx_resolve(own_svc_id, WA_ROLE_ADVERTISE);
