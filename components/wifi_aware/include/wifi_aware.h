@@ -15,8 +15,10 @@
  *
  * Peers are referenced by an opaque ::wa_peer_handle_t that is valid for one
  * *encounter*: from the moment the peer is discovered (or sends a bootstrap
- * request) until it is lost (WA_EVENT_PEER_LOST, session stop, deinit). The
- * same handle is used across the whole lifecycle: discovery -> pairing ->
+ * request) until it is lost. WA_EVENT_PEER_LOST announces every invalidation
+ * (session stop, eviction under pool pressure) except wifi_aware_deinit(),
+ * which invalidates all handles without per-peer events. The same handle is
+ * used across the whole lifecycle: discovery -> pairing ->
  * connection -> teardown. Handles are never persistent: after the peer
  * rotates its randomized MAC or either side restarts, rediscovery yields a
  * NEW handle. For peers supporting NPK/NIK caching, the durable identity is
@@ -137,7 +139,8 @@ typedef enum {
  */
 typedef struct {
     wa_trigger_t trigger;   /**< External trigger source (currently WA_TRIGGER_NONE only) */
-    const char *hostname;   /**< Device hostname. Must be unique per device. Required for advertising. */
+    const char *hostname;   /**< Device hostname. Must be unique per device. Required for advertising.
+                                 Stored by reference: must stay valid until wifi_aware_deinit(). */
     bool use_nvs_for_caching; /**< Persist peer NIK/NPK to NVS across reboots (pairing builds only) */
     bool erase_old_creds;   /**< Erase saved NAN pairing credentials before starting (pairing builds only) */
 } wa_init_config_t;
@@ -228,8 +231,12 @@ typedef struct {
                                      pairing-mode and Apple publishers) */
     char service_name[32];      /**< DNS-SD service name this peer matched (e.g. "_http._tcp") */
     wa_pairing_info_t pairing_info; /**< vendorName / modelName / pairingName TXT entries; empty if absent */
-    bool already_paired;        /**< Peer was recognized via NIRA (cached NIK) on this encounter:
-                                     skip bootstrap, use wifi_aware_pairing_verify() */
+    bool already_paired;        /**< Cached-credential verification is possible for this peer:
+                                     set when the peer was recognized via NIRA on this encounter,
+                                     and also right after a successful fresh pairing. When set,
+                                     bootstrap is refused — use wifi_aware_pairing_verify() for
+                                     re-authentication. To branch "returning peer vs new peer" at
+                                     discovery time, test it before starting any pairing. */
     bool paired;                /**< Pairing or verification completed during this encounter */
     bool connected;             /**< NDP to this peer is up */
     bool pairing_setup_enabled; /**< Peer currently accepts new pairing (DCEA Pairing Setup bit) */
@@ -254,14 +261,24 @@ typedef struct {
 /** @brief Wi-Fi Aware component event base */
 ESP_EVENT_DECLARE_BASE(WA_EVENT);
 
+/**
+ * WA_EVENT handlers run on the default event loop task — the same task that
+ * dispatches the NAN driver events this component depends on. Never call
+ * blocking wifi_aware_* APIs (wifi_aware_connect() in particular) from a
+ * WA_EVENT handler: the NDP confirm could then never be dispatched and the
+ * call would always time out. Copy the handle and defer to your own task.
+ */
 typedef enum {
-    WA_EVENT_PEER_LOST,             /**< Peer handle invalidated (session stopped or peer evicted) */
+    WA_EVENT_PEER_LOST,             /**< Peer handle invalidated (session stopped or peer
+                                         evicted under pool pressure) */
     WA_EVENT_BOOTSTRAP_INDICATION,  /**< NAN pairing bootstrap request from a peer (responder side) */
     WA_EVENT_BOOTSTRAP_COMPLETED,   /**< NAN pairing bootstrap completed (initiator side) */
     WA_EVENT_PAIRING_CONFIRMED,     /**< NAN pairing or verification finished (both roles) */
     WA_EVENT_DATAPATH_CONNECTED,    /**< NDP up and endpoint resolved (both roles) */
-    WA_EVENT_DATAPATH_DISCONNECTED, /**< NDP terminated */
-    WA_EVENT_SESSION_STOPPED,       /**< Advertise/discover session ended (TTL expiry or stop call) */
+    WA_EVENT_DATAPATH_DISCONNECTED, /**< NDP terminated, or an outbound datapath request was
+                                         rejected by the peer */
+    WA_EVENT_SESSION_STOPPED,       /**< Advertise/discover session ended (stop call or a
+                                         failed pairing-window republish) */
 } wa_event_id_t;
 
 /** @brief Argument for WA_EVENT_PEER_LOST */
@@ -293,7 +310,10 @@ typedef struct {
 /** @brief Argument for WA_EVENT_DATAPATH_CONNECTED */
 typedef struct {
     wa_peer_handle_t peer;      /**< Connected peer */
-    wa_endpoint_t endpoint;     /**< Resolved peer endpoint */
+    wa_endpoint_t endpoint;     /**< Resolved peer endpoint. For an inbound datapath the peer's
+                                     port is unknown (no SRV record flows publisher-ward):
+                                     endpoint.port is 0 — learn the client's port from the first
+                                     received packet (recvfrom) instead. */
     bool inbound;               /**< true when the peer initiated the datapath (publisher side) */
 } wa_event_datapath_connected_t;
 
@@ -335,11 +355,14 @@ typedef struct {
     const char *service_subtype;/**< Optional subtype label, max 15 chars; NULL if unused */
     wa_proto_t proto;           /**< Transport protocol (WA_PROTO_TCP or WA_PROTO_UDP) */
     uint16_t port;              /**< DNS-SD SRV record data, NOT part of the NAN publish itself:
-                                     the transport port peers should connect to. Never sent in
-                                     publish SDFs; it is delivered to a peer during datapath
-                                     setup (NDP-response SSI, or Follow-up for legacy peers) and
-                                     surfaces there as wa_endpoint_t::port. */
-    uint32_t ttl_sec;           /**< Advertisement lifetime in seconds; 0 = until stopped */
+                                     the transport port peers should connect to (must be non-zero).
+                                     Never sent in publish SDFs; it is delivered to a peer during
+                                     datapath setup (NDP-response SSI, or Follow-up for legacy
+                                     peers) and surfaces there as wa_endpoint_t::port. */
+    uint32_t ttl_sec;           /**< Advertisement lifetime in seconds; 0 = no limit. Bounds
+                                     the on-air publish activity (NAN publish TTL); the
+                                     session itself stays valid until
+                                     wifi_aware_advertise_stop() is called. */
     const wa_dp_security_cfg_t *security;   /**< Datapath security; NULL for open */
     const wa_pairing_info_t *pairing_info;  /**< Pairing identity for the TXT record; NULL if unused.
                                                  Ignored when pairing is disabled. */
@@ -352,7 +375,10 @@ typedef struct {
     const char *service_type;   /**< Service type to look for, max 15 chars, without leading underscore */
     const char *service_subtype;/**< Optional subtype label; NULL if unused */
     wa_proto_t proto;           /**< Transport protocol (WA_PROTO_TCP or WA_PROTO_UDP) */
-    uint32_t timeout_sec;       /**< Discovery window in seconds; 0 = until stopped */
+    uint32_t timeout_sec;       /**< Discovery window in seconds; 0 = no limit. Bounds the
+                                     on-air subscribe activity (NAN subscribe TTL); the
+                                     session itself stays valid until
+                                     wifi_aware_discover_stop() is called. */
     bool stop_on_first_match;   /**< Deliver the callback only for the first matched peer */
     wa_discovery_cb_t callback; /**< Invoked live for each newly matched peer */
     void *user_ctx;             /**< Passed through to the callback */
@@ -451,10 +477,11 @@ esp_err_t wifi_aware_pairing_bootstrap_request(wa_peer_handle_t peer, wa_bootstr
  * Call from the WA_EVENT_BOOTSTRAP_INDICATION handler with the peer handle
  * carried by the event.
  *
- * @param peer   Peer that sent the bootstrap request
- * @param accept true to accept, false to reject
- * @return ESP_OK on success, ESP_ERR_INVALID_STATE if this peer has no
- *         pending bootstrap indication
+ * @param[in] peer   Peer that sent the bootstrap request
+ * @param[in] accept true to accept, false to reject
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
+ *         ESP_ERR_INVALID_STATE if this peer has no pending bootstrap
+ *         indication
  */
 esp_err_t wifi_aware_pairing_bootstrap_respond(wa_peer_handle_t peer, bool accept);
 
@@ -464,9 +491,11 @@ esp_err_t wifi_aware_pairing_bootstrap_respond(wa_peer_handle_t peer, bool accep
  * Call after WA_EVENT_BOOTSTRAP_COMPLETED for this peer. Completion is
  * signalled by WA_EVENT_PAIRING_CONFIRMED.
  *
- * @param peer Peer to pair with
- * @param cred Pairing credential (e.g. the PIN displayed by the peer)
- * @return ESP_OK on success
+ * @param[in] peer Peer to pair with
+ * @param[in] cred Pairing credential (e.g. the PIN displayed by the peer)
+ * @return ESP_OK on success, ESP_ERR_INVALID_ARG for a NULL credential,
+ *         ESP_ERR_NOT_FOUND for a stale handle, ESP_ERR_INVALID_STATE if no
+ *         completed bootstrap exchange exists for this peer
  */
 esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_t *cred);
 
@@ -477,9 +506,11 @@ esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_
  * wifi_aware_pairing_bootstrap_respond(peer, true). Completion is signalled
  * by WA_EVENT_PAIRING_CONFIRMED.
  *
- * @param peer Peer being paired with
- * @param cred Pairing credential (e.g. our displayed PIN)
- * @return ESP_OK on success
+ * @param[in] peer Peer being paired with
+ * @param[in] cred Pairing credential (e.g. our displayed PIN)
+ * @return ESP_OK on success, ESP_ERR_INVALID_ARG for a NULL credential,
+ *         ESP_ERR_NOT_FOUND for a stale handle, ESP_ERR_INVALID_STATE if no
+ *         accepted bootstrap indication is pending for this peer
  */
 esp_err_t wifi_aware_pairing_respond(wa_peer_handle_t peer, const wa_pairing_cred_t *cred);
 
@@ -502,8 +533,15 @@ esp_err_t wifi_aware_pairing_respond(wa_peer_handle_t peer, const wa_pairing_cre
  * Implemented by cancelling and re-publishing the NAN service under the
  * same session handle; established datapaths and peers are unaffected.
  *
- * @param session Advertise session handle
- * @param enable  true to open the pairing window, false to close it
+ * Bootstrap requests rejected by a closed window are NOT reported to the
+ * application (no event): a closed device is silent, per the Apple model.
+ *
+ * If the republish fails the advertisement is genuinely down: the session
+ * is stopped (WA_EVENT_SESSION_STOPPED posted, handle invalidated) and the
+ * error returned.
+ *
+ * @param[in] session Advertise session handle
+ * @param[in] enable  true to open the pairing window, false to close it
  * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
  *         ESP_ERR_INVALID_STATE if the session is not pairable
  */
@@ -516,9 +554,10 @@ esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable);
  * cached NIK). Uses the cached NPK; no bootstrap and no credential exchange.
  * Completion is signalled by WA_EVENT_PAIRING_CONFIRMED.
  *
- * @param peer Already-paired peer
- * @return ESP_OK on success, ESP_ERR_INVALID_STATE if the peer is not
- *         already_paired
+ * @param[in] peer Already-paired peer
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
+ *         ESP_ERR_INVALID_STATE if the peer is not already_paired or a
+ *         pairing exchange is already in progress
  */
 esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer);
 #endif /* WA_PAIRING_SUPPORTED */
@@ -526,11 +565,19 @@ esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer);
 /**
  * @brief Establish a NAN datapath to a peer and block until it is usable
  *
- * @param[in]  peer       Peer to connect to
- * @param[in]  timeout_ms Overall timeout; 0 = default (10 s)
+ * Blocking: never call from a WA_EVENT handler or the discovery callback —
+ * the NDP confirm is dispatched on that same event-loop task, so the call
+ * would always time out. Defer to your own task instead.
+ *
+ * @param[in]  peer       Peer to connect to (subscriber side: a discovered peer)
+ * @param[in]  timeout_ms Datapath-confirm timeout; 0 = default (10 s). On
+ *                        ESP-IDF without CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
+ *                        an additional wait (up to 5 s) for the NAN IPv6
+ *                        link-local may follow a successful confirm.
  * @param[out] out        Resolved endpoint (can be NULL)
  * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
- *         ESP_ERR_TIMEOUT if the datapath did not come up in time
+ *         ESP_ERR_TIMEOUT if the datapath did not come up in time,
+ *         ESP_FAIL if the peer rejected the datapath request
  */
 esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endpoint_t *out);
 

@@ -67,7 +67,10 @@ static void bootstrap_indication_event_handler(void *arg, esp_event_base_t event
              (unsigned long)evt->peer, evt->method);
 
     if (evt->method != WA_BOOTSTRAP_PINCODE) {
-        ESP_LOGW(TAG, "Unsupported bootstrap method: %d", evt->method);
+        /* Reject explicitly: silently ignoring would leave the initiator
+         * waiting for a response until its own timeout. */
+        ESP_LOGW(TAG, "Unsupported bootstrap method: %d, rejecting", evt->method);
+        wifi_aware_pairing_bootstrap_respond(evt->peer, false);
         return;
     }
 
@@ -99,6 +102,9 @@ static void datapath_event_handler(void *arg, esp_event_base_t event_base,
         wa_event_datapath_disconnected_t *evt = (wa_event_datapath_disconnected_t *)event_data;
         ESP_LOGI(TAG, "Client disconnected (peer=0x%08lx, reason=%u)",
                  (unsigned long)evt->peer, evt->reason);
+    } else if (event_id == WA_EVENT_PEER_LOST) {
+        wa_event_peer_lost_t *evt = (wa_event_peer_lost_t *)event_data;
+        ESP_LOGI(TAG, "Peer handle 0x%08lx invalidated", (unsigned long)evt->peer);
     }
 }
 
@@ -121,6 +127,8 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_DATAPATH_CONNECTED,
                                                &datapath_event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED,
+                                               &datapath_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_PEER_LOST,
                                                &datapath_event_handler, NULL));
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED

@@ -156,6 +156,21 @@ static void pairing_confirm_handler(void *arg, esp_event_base_t event_base,
 }
 #endif /* EXAMPLE_PAIRING_FLOW_ENABLED */
 
+/* Peer lifecycle visibility: the component announces handle invalidation and
+ * datapath loss as events — no need to infer them from socket errors. */
+static void peer_lifecycle_handler(void *arg, esp_event_base_t event_base,
+                                   int32_t event_id, void *event_data)
+{
+    if (event_id == WA_EVENT_PEER_LOST) {
+        wa_event_peer_lost_t *evt = (wa_event_peer_lost_t *)event_data;
+        ESP_LOGI(TAG, "Peer handle 0x%08lx invalidated", (unsigned long)evt->peer);
+    } else if (event_id == WA_EVENT_DATAPATH_DISCONNECTED) {
+        wa_event_datapath_disconnected_t *evt = (wa_event_datapath_disconnected_t *)event_data;
+        ESP_LOGI(TAG, "Datapath to peer 0x%08lx ended (reason=%u)",
+                 (unsigned long)evt->peer, evt->reason);
+    }
+}
+
 /* Invoked from the Wi-Fi event loop for each matched peer. Latches the peer's
  * handle and negotiated method, then either kicks off (non-blocking) pairing
  * or, with pairing disabled, signals example_wifi_aware_connect() to resolve the
@@ -244,6 +259,10 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
                                                &pairing_confirm_handler,
                                                NULL));
 #endif
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_PEER_LOST,
+                                               &peer_lifecycle_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED,
+                                               &peer_lifecycle_handler, NULL));
 
     /* Reset latched discovery state and drop any stale signal for a fresh
      * (re-)discovery. */
@@ -290,8 +309,13 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
 
     /* Discovery/pairing run asynchronously via the event handlers above; block
      * here (this is a normal task, not the event loop) until they signal the
-     * peer is ready to resolve or the attempt has failed. */
-    xSemaphoreTake(s_connect_sem, portMAX_DELAY);
+     * peer is ready to resolve or the attempt has failed. The finite take
+     * bounds the no-publisher case and a stalled pairing so the loop can
+     * retry instead of hanging forever. */
+    if (xSemaphoreTake(s_connect_sem, pdMS_TO_TICKS(60000)) != pdTRUE) {
+        ESP_LOGE(TAG, "Timed out waiting for discovery/pairing");
+        return ESP_ERR_TIMEOUT;
+    }
     if (s_connect_status != ESP_OK) {
         ESP_LOGE(TAG, "Discovery/pairing failed: %s", esp_err_to_name(s_connect_status));
         return s_connect_status;

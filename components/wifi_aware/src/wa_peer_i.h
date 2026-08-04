@@ -100,6 +100,13 @@ typedef struct wa_peer_rec {
 wa_peer_handle_t wa_peer_handle(const wa_peer_rec_t *rec);
 wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle);
 
+/* Pool spinlock, for lookup-and-mutate sequences on app tasks: a bare
+ * wa_peer_lookup() result can be freed and the slot re-generationed at any
+ * point after it returns. Take the lock, re-lookup (validates gen exactly),
+ * mutate/copy, release. Never call into the driver or block while held. */
+void wa_peer_lock(void);
+void wa_peer_unlock(void);
+
 /* Allocation / dedup. Returns the existing record for this NMI or a fresh
  * zeroed one (identity fields set, gen bumped). NULL when the pool is
  * exhausted and nothing is evictable (all peers connected or mid-pairing). */

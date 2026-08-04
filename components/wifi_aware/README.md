@@ -10,14 +10,22 @@ connection.
 Everything is keyed by two opaque handles:
 
 - `wa_peer_handle_t` — one discovered/pairing/connected peer, valid for one
-  *encounter*: from discovery (or an incoming bootstrap request) until
-  `WA_EVENT_PEER_LOST`, session stop, or deinit. The same handle is used
-  across the whole lifecycle: discovery → pairing → connection → teardown.
-  Handles are never persisted; after the peer rotates its randomized MAC or
-  either side restarts, rediscovery yields a new handle.
+  *encounter*: from discovery (or an incoming bootstrap request) until the
+  peer is lost. `WA_EVENT_PEER_LOST` announces every invalidation (session
+  stop, eviction under peer-pool pressure) except `wifi_aware_deinit()`,
+  which invalidates everything silently. The same
+  handle is used across the whole lifecycle: discovery → pairing →
+  connection → teardown. Handles are never persisted; after the peer rotates
+  its randomized MAC or either side restarts, rediscovery yields a new handle.
 - `wa_session_handle_t` — one advertise (publish) or discover (subscribe)
   instance, returned by `wifi_aware_advertise()` / `wifi_aware_discover()`
-  and used to stop it.
+  and used to stop it. `WA_EVENT_SESSION_STOPPED` fires on explicit stop.
+  A `ttl_sec`/`timeout_sec` only bounds the on-air publish/subscribe
+  activity; the session stays valid until explicitly stopped.
+
+One service name can be registered only once per device: advertising *and*
+discovering the same `service_type`/`proto` simultaneously is rejected by the
+NAN stack.
 
 Durable identity exists only for peers that support NPK/NIK caching: after
 pairing once, such a peer is re-identified on any later encounter via the NAN
@@ -50,6 +58,30 @@ wifi_aware_deinit()                         wifi_aware_deinit()
 
 All events arrive on the default event loop under the `WA_EVENT` base with
 fixed-size payloads that lead with the relevant handle.
+
+**Do not call blocking APIs from event context.** WA_EVENT handlers and the
+discovery callback run on event-loop tasks that this component itself depends
+on; calling `wifi_aware_connect()` there blocks the NDP confirm from being
+dispatched and the connect always times out. Copy the handle, signal your own
+task (semaphore/queue), and connect from there — both examples show the
+pattern.
+
+## Pairing window
+
+A pairable advertise session models Apple's temporary pairing mode
+(`wifi_aware_pairing_mode_set(session, enable)`):
+
+- **Open** (the default at advertise time — plug-and-pair for headless
+  devices): the TXT device info (`vendorName`/`modelName`/`pairingName`) is
+  in the SSI and DCEA Pairing Setup = 1; new peers may bootstrap.
+- **Closed**: no device-identifying info on the air, Pairing Setup = 0, and
+  the component silently auto-rejects incoming bootstrap requests (no event —
+  a closed device is silent). Previously paired peers still reconnect via
+  NIRA recognition + `wifi_aware_pairing_verify()`, since NPK/NIK caching
+  stays advertised.
+
+Apple-guideline applications should close the window right after
+`wifi_aware_advertise()` and open it only on user action (button press).
 
 ## Examples
 
@@ -136,11 +168,23 @@ wa_session_handle_t session;
 wifi_aware_discover(&sub_cfg, &session);
 
 /* First encounter: bootstrap + pairing_start; already_paired: pairing_verify.
- * After WA_EVENT_PAIRING_CONFIRMED: */
-wa_endpoint_t ep;
-wifi_aware_connect(peer, 0, &ep);
-/* sendto(ep.addr, ep.port) with sin6_scope_id = ep.netif_index */
+ * WA_EVENT_PAIRING_CONFIRMED arrives on the event loop — do NOT connect from
+ * the handler; hand the peer handle to a worker task: */
+static void worker_task(void *arg)
+{
+    wa_peer_handle_t peer = (wa_peer_handle_t)(uintptr_t)arg; /* from the event */
+    wa_endpoint_t ep;
+    if (wifi_aware_connect(peer, 0, &ep) == ESP_OK) {
+        /* sendto(ep.addr, ep.port) with sin6_scope_id = ep.netif_index */
+    }
+}
 ```
+
+`wifi_aware_connect_async()` is the non-blocking alternative: completion is
+signalled by `WA_EVENT_DATAPATH_CONNECTED`, rejection by
+`WA_EVENT_DATAPATH_DISCONNECTED`. Peer attributes (names, `already_paired`,
+DCEA capability bits) are available any time via
+`wifi_aware_peer_get_info(peer, &info)`.
 
 ## Requirements
 

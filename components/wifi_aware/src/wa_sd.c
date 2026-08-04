@@ -74,6 +74,21 @@ static esp_err_t wa_validate_publish_cfg(const wa_publish_cfg_t *cfg)
         ESP_LOGE(TAG, "instance_name exceeds %d chars", WA_INSTANCE_NAME_MAX_LEN);
         return ESP_ERR_INVALID_ARG;
     }
+    if (cfg->port == 0) {
+        ESP_LOGE(TAG, "port must not be 0 (it is the advertised SRV transport port)");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (cfg->pairing_info != NULL) {
+        /* The three fields are documented as NUL-terminated 15-char strings;
+         * an unterminated 16-byte fill would run the TXT builder's strlen()
+         * into the neighboring fields. */
+        if (memchr(cfg->pairing_info->vendor_name, '\0', sizeof(cfg->pairing_info->vendor_name)) == NULL ||
+            memchr(cfg->pairing_info->model_name, '\0', sizeof(cfg->pairing_info->model_name)) == NULL ||
+            memchr(cfg->pairing_info->pairing_name, '\0', sizeof(cfg->pairing_info->pairing_name)) == NULL) {
+            ESP_LOGE(TAG, "pairing_info fields must be NUL-terminated (max 15 chars)");
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
     esp_err_t ret = wa_validate_service_type(cfg->service_type);
     if (ret != ESP_OK) {
         return ret;
@@ -164,6 +179,30 @@ typedef struct {
 
 static wa_context_t s_ctx;
 
+/* Guards s_ctx slot claim/release and snapshot reads of callback fields.
+ * Mirrors the peer pool's s_pool_lock; never held across driver calls. */
+static portMUX_TYPE s_sess_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* Serializes the session-mutating APIs (advertise/discover/stop/pairing
+ * window) so a cancel+republish can never interleave with a stop on the same
+ * service. Created on first handler registration, never deleted (same
+ * slot-lifetime rationale as wa_peer_rec_t::connect_sem). */
+static SemaphoreHandle_t s_api_mutex = NULL;
+
+static void wa_api_lock(void)
+{
+    if (s_api_mutex != NULL) {
+        xSemaphoreTake(s_api_mutex, portMAX_DELAY);
+    }
+}
+
+static void wa_api_unlock(void)
+{
+    if (s_api_mutex != NULL) {
+        xSemaphoreGive(s_api_mutex);
+    }
+}
+
 /* Session handles use the same generation scheme as peer handles:
  * handle = (gen << 8) | (slot + 1); stale handles fail lookup. */
 static wa_session_handle_t wa_session_handle_of(const wa_service_ctx_t *ctx)
@@ -200,17 +239,31 @@ static uint8_t s_num_legacy_peers = 0;
  */
 static wa_service_ctx_t *wa_ctx_alloc(void)
 {
+    wa_service_ctx_t *ctx = NULL;
+    portENTER_CRITICAL(&s_sess_lock);
     for (int i = 0; i < ESP_WIFI_NAN_MAX_SVC_SUPPORTED; i++) {
         if (!s_ctx.services[i].in_use) {
             uint32_t gen = s_ctx.services[i].gen + 1;
             memset(&s_ctx.services[i], 0, sizeof(s_ctx.services[i]));
             s_ctx.services[i].gen = gen;
             s_ctx.services[i].in_use = true;
-            return &s_ctx.services[i];
+            ctx = &s_ctx.services[i];
+            break;
         }
     }
-    return NULL;
+    portEXIT_CRITICAL(&s_sess_lock);
+    return ctx;
 }
+
+/* Release a session slot. The generation is preserved so the handle dies. */
+static void wa_ctx_release(wa_service_ctx_t *ctx)
+{
+    portENTER_CRITICAL(&s_sess_lock);
+    ctx->in_use = false;
+    portEXIT_CRITICAL(&s_sess_lock);
+}
+
+static esp_err_t wa_service_stop(wa_service_ctx_t *ctx);
 
 /**
  * @brief Find an in-use service context by role and DNS-SD service name
@@ -854,13 +907,27 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
         }
 
         /* Live discovery: deliver the matched peer to the callback as an
-         * opaque handle plus a snapshot of its attributes. */
-        if (ctx != NULL && ctx->role == WA_ROLE_DISCOVER && ctx->callback != NULL) {
+         * opaque handle plus a snapshot of its attributes. Snapshot the
+         * callback fields under the session lock — an app task can stop this
+         * session (and a new one can reuse the slot) between the resolve
+         * above and the call below. */
+        wa_discovery_cb_t cb = NULL;
+        void *cb_ctx = NULL;
+        wa_session_handle_t cb_session = WA_SESSION_NONE;
+        if (ctx != NULL) {
+            portENTER_CRITICAL(&s_sess_lock);
+            if (ctx->in_use && ctx->role == WA_ROLE_DISCOVER && ctx->callback != NULL) {
+                cb = ctx->callback;
+                cb_ctx = ctx->user_ctx;
+                cb_session = wa_session_handle_of(ctx);
+                ctx->first_match_delivered = true;
+            }
+            portEXIT_CRITICAL(&s_sess_lock);
+        }
+        if (cb != NULL) {
             wa_peer_info_t info;
             wa_peer_fill_info(matched, &info);
-            ctx->first_match_delivered = true;
-            ctx->callback(wa_session_handle_of(ctx), wa_peer_handle(matched),
-                          &info, ctx->user_ctx);
+            cb(cb_session, wa_peer_handle(matched), &info, cb_ctx);
         }
     }
 
@@ -1227,21 +1294,44 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
      * (the record's IPv6/port are fully populated here) and post the public
      * datapath event with the peer handle. */
     if (found_record != NULL) {
-        bool outbound = found_record->connect_pending;
+        bool accepted = (evt->status == NDP_STATUS_ACCEPTED);
+        bool outbound;
+        wa_peer_handle_t handle;
+        SemaphoreHandle_t sem;
+
+        /* Result fields are read by a blocked wifi_aware_connect() on an app
+         * task; mutate them under the pool lock and give/post outside it. */
+        wa_peer_lock();
+        outbound = found_record->connect_pending;
         found_record->connect_pending = false;
-        found_record->ndp_id = evt->ndp_id;
-        found_record->connected = (evt->status == NDP_STATUS_ACCEPTED);
+        /* Keep the NDP id only for a live datapath: a stale id from a rejected
+         * request would pin the pool slot (eviction treats ndp_id != 0 as
+         * busy) and could match a reused driver id in the terminated handler. */
+        found_record->ndp_id = accepted ? evt->ndp_id : 0;
+        found_record->connected = accepted;
         found_record->connect_status = evt->status;
-        if (found_record->connect_sem != NULL) {
-            xSemaphoreGive(found_record->connect_sem);
+        handle = wa_peer_handle(found_record);
+        sem = found_record->connect_sem;
+        wa_peer_unlock();
+
+        if (sem != NULL) {
+            xSemaphoreGive(sem);
         }
 
-        if (evt->status == NDP_STATUS_ACCEPTED) {
+        if (accepted) {
             wa_event_datapath_connected_t out = {0};
-            out.peer = wa_peer_handle(found_record);
+            out.peer = handle;
             wa_fill_endpoint(found_record, &out.endpoint);
             out.inbound = !outbound;
             esp_event_post(WA_EVENT, WA_EVENT_DATAPATH_CONNECTED, &out, sizeof(out), portMAX_DELAY);
+        } else if (outbound) {
+            /* The datapath we requested was rejected: complete the async
+             * contract (wifi_aware_connect_async() documents rejection as
+             * WA_EVENT_DATAPATH_DISCONNECTED). */
+            wa_event_datapath_disconnected_t out = {0};
+            out.peer = handle;
+            out.reason = evt->status;
+            esp_event_post(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED, &out, sizeof(out), portMAX_DELAY);
         }
     }
 }
@@ -1262,7 +1352,7 @@ static void nan_ndp_terminated_event_handler(void *arg, esp_event_base_t event_b
     /* Clear per-peer connection state for the ended datapath */
     int it = 0;
     for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
-        if (rec->ndp_id == evt->ndp_id) {
+        if (rec->ndp_id != 0 && rec->ndp_id == evt->ndp_id) {
             rec->connected = false;
             rec->ndp_id = 0;
 
@@ -1304,6 +1394,15 @@ static void got_ip6_event_handler(void *arg, esp_event_base_t event_base,
 
 void wa_sd_register_nan_handlers(void)
 {
+    /* Created once, never deleted: a mutex that vanished under a blocked
+     * taker would be a use-after-free (see wa_peer_rec_t::connect_sem). */
+    if (s_api_mutex == NULL) {
+        s_api_mutex = xSemaphoreCreateMutex();
+        if (s_api_mutex == NULL) {
+            ESP_LOGE(TAG, "Failed to create session API mutex");
+        }
+    }
+
 #ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
     /* Create before registering GOT_IP6: NAN start (during wifi_aware_init)
      * may assign the link-local immediately after handlers are registered. */
@@ -1391,6 +1490,12 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
     }
     if (cfg == NULL) {
         ESP_LOGE(TAG, "cfg must not be NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (cfg->callback == NULL) {
+        /* The callback is the only match-delivery mechanism; a session
+         * without one can never report anything. */
+        ESP_LOGE(TAG, "cfg->callback must not be NULL");
         return ESP_ERR_INVALID_ARG;
     }
     const wa_dp_security_cfg_t *security = cfg->security;
@@ -1517,8 +1622,10 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
     }
 
     /* Allocate a service context for this discover instance */
+    wa_api_lock();
     wa_service_ctx_t *ctx = wa_ctx_alloc();
     if (ctx == NULL) {
+        wa_api_unlock();
         ESP_LOGE(TAG, "No free service slot (max %d services)", ESP_WIFI_NAN_MAX_SVC_SUPPORTED);
         return ESP_ERR_NO_MEM;
     }
@@ -1537,13 +1644,15 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
     uint8_t sub_id = esp_wifi_nan_subscribe_service(&subscribe_cfg);
     if (sub_id == 0) {
         ESP_LOGE(TAG, "Failed to subscribe to NAN service");
-        ctx->in_use = false;
+        wa_ctx_release(ctx);
+        wa_api_unlock();
         return ESP_FAIL;
     }
 
     if (out_session != NULL) {
         *out_session = wa_session_handle_of(ctx);
     }
+    wa_api_unlock();
 
     ESP_LOGI(TAG, "NAN service subscription started successfully (ID: %d, service: %s)", sub_id, subscribe_cfg.service_name);
     if (timeout == 0) {
@@ -1558,25 +1667,47 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
     return ESP_OK;
 }
 
-/* Common: send the NDP request for a peer and mark it outbound-pending. */
-static esp_err_t wa_send_ndp_request(wa_peer_rec_t *rec)
+/* Common: send the NDP request for a peer and mark it outbound-pending.
+ * @p peer re-validates @p rec around the driver call: the record can be freed
+ * and its slot re-generationed by a concurrent stop/eviction at any point. */
+static esp_err_t wa_send_ndp_request(wa_peer_rec_t *rec, wa_peer_handle_t peer)
 {
     wifi_nan_datapath_req_t ndp_req = {0};
-    ndp_req.pub_id = rec->publish_id;
-    ndp_req.confirm_required = false;
 
+    wa_peer_lock();
+    if (wa_peer_lookup(peer) != rec) {
+        wa_peer_unlock();
+        return ESP_ERR_NOT_FOUND;
+    }
+    ndp_req.pub_id = rec->publish_id;
+    /* Peer publish ids are per-peer namespaces and collide across peers (each
+     * device numbers its own instances); the NMI is what selects the peer. */
+    memcpy(ndp_req.peer_mac, rec->nmi, ETH_ALEN);
     rec->connect_pending = true;
+    rec->connect_status = -1;
+    wa_peer_unlock();
+
+    ndp_req.confirm_required = false;
     int ndp_id = esp_wifi_nan_datapath_req(&ndp_req);
+
+    wa_peer_lock();
+    bool valid = (wa_peer_lookup(peer) == rec);
     if (ndp_id <= 0) {
-        rec->connect_pending = false;
+        if (valid) {
+            rec->connect_pending = false;
+        }
+        wa_peer_unlock();
         ESP_LOGE(TAG, "Failed to send NDP request: ndp_id=%d", ndp_id);
         return ESP_FAIL;
     }
-
-    rec->ndp_id = (uint8_t)ndp_id;
-    /* Debug level: the NDP-confirm event often lands before this call returns,
-     * so at INFO this line would print after "Datapath established". */
-    ESP_LOGD(TAG, "NDP request sent (ndp_id=%u)", rec->ndp_id);
+    /* The NDP-confirm event often lands before this call returns; when it has
+     * (connect_pending already cleared), the handler owns ndp_id — a rejected
+     * confirm cleared it and this store must not resurrect the stale id. */
+    if (valid && rec->connect_pending) {
+        rec->ndp_id = (uint8_t)ndp_id;
+    }
+    wa_peer_unlock();
+    ESP_LOGD(TAG, "NDP request sent (ndp_id=%d)", ndp_id);
     return ESP_OK;
 }
 
@@ -1595,20 +1726,30 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
              MAC2STR(rec->nmi),
              rec->instance_name[0] ? rec->instance_name : "(none)", rec->publish_id);
 
-    /* Signalled by the NDP-confirm handler once this peer's datapath result is
-     * known and its IPv6/port have been stored in the record. */
+    /* Signalled by the NDP-confirm handler once this peer's datapath result
+     * is known and its IPv6/port have been stored in the record. Created
+     * outside the lock (heap), assigned under it: a concurrent connect to the
+     * same peer must not overwrite (and thereby leak + orphan) the winner. */
     if (rec->connect_sem == NULL) {
-        rec->connect_sem = xSemaphoreCreateBinary();
-        if (rec->connect_sem == NULL) {
+        SemaphoreHandle_t sem = xSemaphoreCreateBinary();
+        if (sem == NULL) {
             ESP_LOGE(TAG, "Failed to create NDP-confirm semaphore");
             return ESP_ERR_NO_MEM;
+        }
+        wa_peer_lock();
+        if (rec->connect_sem == NULL) {
+            rec->connect_sem = sem;
+            sem = NULL;
+        }
+        wa_peer_unlock();
+        if (sem != NULL) {
+            vSemaphoreDelete(sem);  /* lost the race; the slot's sem stands */
         }
     }
     /* Drop any stale NDP signal from a previous attempt. */
     xSemaphoreTake(rec->connect_sem, 0);
-    rec->connect_status = -1;
 
-    esp_err_t ret = wa_send_ndp_request(rec);
+    esp_err_t ret = wa_send_ndp_request(rec, peer);
     if (ret != ESP_OK) {
         return ret;
     }
@@ -1618,17 +1759,45 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
      * and stores the peer IPv6/port that we return. With static ND6 entries
      * (IDF 6.1+) the NAN interface's own link-local is already valid by this
      * point; without them, wait for GOT_IP6 below.
+     *
+     * Loop: a semaphore token leaked by a previous occupant of this slot
+     * (freed mid-connect) can wake us before OUR confirm has run; status is
+     * still -1 with the request pending, so re-wait the remaining time.
      */
-    if (xSemaphoreTake(rec->connect_sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
-        ESP_LOGW(TAG, "Timeout waiting for datapath confirm");
-        return ESP_ERR_TIMEOUT;
-    }
-    if (!rec->in_use || rec->gen != (peer >> 8)) {
-        return ESP_ERR_NOT_FOUND;   /* peer freed while we waited */
+    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+    int status;
+    for (;;) {
+        TickType_t now = xTaskGetTickCount();
+        TickType_t remain = ((int32_t)(deadline - now) > 0) ? (deadline - now) : 0;
+        if (xSemaphoreTake(rec->connect_sem, remain) != pdTRUE) {
+            ESP_LOGW(TAG, "Timeout waiting for datapath confirm");
+            /* No confirm arrived: drop the request-time NDP id so the
+             * abandoned attempt doesn't pin the slot as busy or shadow a
+             * reused driver id. */
+            wa_peer_lock();
+            if (wa_peer_lookup(peer) == rec) {
+                rec->connect_pending = false;
+                rec->ndp_id = 0;
+            }
+            wa_peer_unlock();
+            return ESP_ERR_TIMEOUT;
+        }
+        wa_peer_lock();
+        bool valid = (wa_peer_lookup(peer) == rec);
+        status = rec->connect_status;
+        bool pending = rec->connect_pending;
+        wa_peer_unlock();
+        if (!valid) {
+            return ESP_ERR_NOT_FOUND;   /* peer freed while we waited */
+        }
+        if (status == -1 && pending) {
+            continue;                   /* spurious wake, confirm still due */
+        }
+        break;
     }
 
-    if (rec->connect_status != NDP_STATUS_ACCEPTED) {
-        ESP_LOGE(TAG, "Datapath rejected by peer (status=%d)", rec->connect_status);
+    if (status != NDP_STATUS_ACCEPTED) {
+        ESP_LOGE(TAG, "Datapath rejected by peer (status=%d)", status);
         return ESP_FAIL;
     }
 
@@ -1647,7 +1816,25 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
     ESP_LOGI(TAG, "Datapath ready");
 
     if (out != NULL) {
-        wa_fill_endpoint(rec, out);
+        /* Copy the endpoint fields under the lock: the record can be freed
+         * and re-used during the IPv6 wait above. */
+        ip6_addr_t addr;
+        uint16_t port;
+        wa_peer_lock();
+        if (wa_peer_lookup(peer) != rec) {
+            wa_peer_unlock();
+            return ESP_ERR_NOT_FOUND;
+        }
+        addr = rec->ipv6_addr;
+        port = rec->port;
+        wa_peer_unlock();
+
+        memset(out, 0, sizeof(*out));
+        memcpy(&out->addr, &addr, sizeof(out->addr));
+        out->port = port;
+        out->netif = s_nan_netif;
+        out->netif_index = (s_nan_netif != NULL)
+                               ? (uint8_t)esp_netif_get_netif_impl_index(s_nan_netif) : 0;
         ESP_LOGI(TAG, "Resolved port: %u", out->port);
     }
 
@@ -1661,23 +1848,32 @@ esp_err_t wifi_aware_connect_async(wa_peer_handle_t peer)
         ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
         return ESP_ERR_NOT_FOUND;
     }
-    rec->connect_status = -1;
-    return wa_send_ndp_request(rec);
+    return wa_send_ndp_request(rec, peer);
 }
 
 esp_err_t wifi_aware_disconnect(wa_peer_handle_t peer)
 {
+    /* Snapshot under the lock: a freed-and-reused slot must not send a
+     * datapath-end for some other peer's live NDP. */
+    uint8_t ndp_id;
+    uint8_t nmi[ETH_ALEN];
+    wa_peer_lock();
     wa_peer_rec_t *rec = wa_peer_lookup(peer);
     if (rec == NULL) {
+        wa_peer_unlock();
         return ESP_ERR_NOT_FOUND;
     }
-    if (rec->ndp_id == 0) {
+    ndp_id = rec->ndp_id;
+    memcpy(nmi, rec->nmi, ETH_ALEN);
+    wa_peer_unlock();
+
+    if (ndp_id == 0) {
         return ESP_ERR_INVALID_STATE;
     }
 
     wifi_nan_datapath_end_req_t end = {0};
-    end.ndp_id = rec->ndp_id;
-    memcpy(end.peer_mac, rec->nmi, ETH_ALEN);
+    end.ndp_id = ndp_id;
+    memcpy(end.peer_mac, nmi, ETH_ALEN);
     esp_err_t ret = esp_wifi_nan_datapath_end(&end);
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "Ended datapath ndp_id=%u with "MACSTR, end.ndp_id, MAC2STR(end.peer_mac));
@@ -1690,11 +1886,14 @@ esp_err_t wifi_aware_peer_get_info(wa_peer_handle_t peer, wa_peer_info_t *out)
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    wa_peer_lock();
     wa_peer_rec_t *rec = wa_peer_lookup(peer);
     if (rec == NULL) {
+        wa_peer_unlock();
         return ESP_ERR_NOT_FOUND;
     }
     wa_peer_fill_info(rec, out);
+    wa_peer_unlock();
     return ESP_OK;
 }
 
@@ -1930,8 +2129,10 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
     /* Fill the context first: the publish parameters are built entirely from
      * it (wa_publish_ctx), so the service can be re-published later with a
      * different pairing-window state. */
+    wa_api_lock();
     wa_service_ctx_t *ctx = wa_ctx_alloc();
     if (ctx == NULL) {
+        wa_api_unlock();
         ESP_LOGE(TAG, "No free service slot (max %d services)", ESP_WIFI_NAN_MAX_SVC_SUPPORTED);
         return ESP_ERR_NO_MEM;
     }
@@ -1947,7 +2148,8 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
                        service_type, proto_str);
     if (len < 0 || len >= (int)sizeof(ctx->service_name)) {
         ESP_LOGE(TAG, "Service name too long");
-        ctx->in_use = false;
+        wa_ctx_release(ctx);
+        wa_api_unlock();
         return ESP_ERR_INVALID_ARG;
     }
     if (cfg->pairing_info != NULL) {
@@ -1963,30 +2165,36 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
 
     esp_err_t ret = wa_publish_ctx(ctx);
     if (ret != ESP_OK) {
-        ctx->in_use = false;
+        wa_ctx_release(ctx);
+        wa_api_unlock();
         return ret;
     }
 
     if (out_session != NULL) {
         *out_session = wa_session_handle_of(ctx);
     }
+    wa_api_unlock();
     return ESP_OK;
 }
 
 #if WA_PAIRING_SUPPORTED
 esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable)
 {
+    wa_api_lock();
     wa_service_ctx_t *ctx = wa_session_lookup(session);
     if (ctx == NULL || ctx->role != WA_ROLE_ADVERTISE) {
+        wa_api_unlock();
         ESP_LOGW(TAG, "No active advertisement for session 0x%08lx", (unsigned long)session);
         return ESP_ERR_NOT_FOUND;
     }
     if (ctx->security.mode != WA_SEC_PIN_PAIRING &&
         ctx->security.mode != WA_SEC_BOTH_PWD_PIN_PAIRING) {
+        wa_api_unlock();
         ESP_LOGE(TAG, "Session is not pairable (security mode %d)", ctx->security.mode);
         return ESP_ERR_INVALID_STATE;
     }
     if (ctx->pairing_mode_active == enable) {
+        wa_api_unlock();
         return ESP_OK;
     }
 
@@ -1999,12 +2207,14 @@ esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable)
     strncpy(svc_name, ctx->service_name, sizeof(svc_name) - 1);
     esp_err_t ret = esp_wifi_nan_get_own_svc_info(&svc_id, svc_name, &num_peers);
     if (ret != ESP_OK || svc_id == 0) {
+        wa_api_unlock();
         ESP_LOGE(TAG, "Could not resolve own service '%s': %s",
                  ctx->service_name, esp_err_to_name(ret));
         return (ret != ESP_OK) ? ret : ESP_ERR_NOT_FOUND;
     }
     ret = esp_wifi_nan_cancel_service(svc_id);
     if (ret != ESP_OK) {
+        wa_api_unlock();
         ESP_LOGE(TAG, "Failed to cancel service for republish: %s", esp_err_to_name(ret));
         return ret;
     }
@@ -2012,12 +2222,18 @@ esp_err_t wifi_aware_pairing_mode_set(wa_session_handle_t session, bool enable)
     ctx->pairing_mode_active = enable;
     ret = wa_publish_ctx(ctx);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Republish failed; advertisement is down");
-        ctx->in_use = false;
+        /* The old publish is gone and the new one failed: the advertisement
+         * is genuinely down, so run the full session teardown (owned peers
+         * freed, WA_EVENT_SESSION_STOPPED posted, slot released) instead of
+         * silently killing the handle. */
+        ESP_LOGE(TAG, "Republish failed; stopping advertise session");
+        wa_service_stop(ctx);
+        wa_api_unlock();
         return ret;
     }
 
     ESP_LOGI(TAG, "Pairing window %s for %s", enable ? "OPEN" : "CLOSED", ctx->service_name);
+    wa_api_unlock();
     return ESP_OK;
 }
 
@@ -2029,9 +2245,37 @@ bool wa_sd_advertise_pairable(uint8_t own_svc_id)
 }
 #endif
 
+/* Posts issued from stop paths run while holding the API mutex: bounded wait
+ * so a full event queue cannot wedge them. */
+static void wa_post_event(int32_t id, const void *data, size_t size)
+{
+    if (esp_event_post(WA_EVENT, id, (void *)data, size, pdMS_TO_TICKS(2000)) != ESP_OK) {
+        ESP_LOGW(TAG, "Dropped WA_EVENT %d (event queue full)", (int)id);
+    }
+}
+
+/* True while any session slot is claimed. */
+static bool wa_any_session_active(void)
+{
+    bool active = false;
+    portENTER_CRITICAL(&s_sess_lock);
+    for (int i = 0; i < ESP_WIFI_NAN_MAX_SVC_SUPPORTED; i++) {
+        if (s_ctx.services[i].in_use) {
+            active = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_sess_lock);
+    return active;
+}
+
 /**
  * @brief Tear down a service: end active datapaths, cancel the NAN service,
- *        cancel timers, free discovered peer records, and release the slot.
+ *        free owned peer records, release the slot and post SESSION_STOPPED.
+ *
+ * The driver-facing half is best-effort: if the stack no longer knows the
+ * service, resolution failure must NOT skip the component-side cleanup
+ * (events, peers, slot).
  */
 static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
 {
@@ -2045,14 +2289,14 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
 
     esp_err_t ret = esp_wifi_nan_get_own_svc_info(&svc_id, svc_name, &num_peers);
     if (ret != ESP_OK || svc_id == 0) {
-        ESP_LOGW(TAG, "Could not resolve own service '%s': %s", ctx->service_name, esp_err_to_name(ret));
-        ctx->in_use = false;
-        return (ret != ESP_OK) ? ret : ESP_ERR_NOT_FOUND;
+        ESP_LOGD(TAG, "Own service '%s' not in the stack (already gone?)", ctx->service_name);
+        svc_id = 0;
+        ret = ESP_OK;
     }
 
     /* Tear down any active datapaths: enumerate this service's peers and end
      * every peer that has an active NDP. */
-    if (num_peers > 0) {
+    if (svc_id != 0 && num_peers > 0) {
         struct nan_peer_record *peers = calloc(num_peers, sizeof(*peers));
         if (peers != NULL) {
             int n = num_peers;
@@ -2079,52 +2323,94 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
     }
 
     /* Cancel the NAN publish/subscribe service */
-    ret = esp_wifi_nan_cancel_service(svc_id);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to cancel NAN service id=%u: %s", svc_id, esp_err_to_name(ret));
+    if (svc_id != 0) {
+        ret = esp_wifi_nan_cancel_service(svc_id);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to cancel NAN service id=%u: %s", svc_id, esp_err_to_name(ret));
+        }
     }
 
-    /* Free the peer records this (discover) service collected, announcing
-     * each invalidated handle. */
-    if (ctx->role == WA_ROLE_DISCOVER) {
-        int it = 0;
-        for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
-            if (rec->subscribe_id != svc_id) {
-                continue;
+    /* Free the peer records this session owns, announcing each invalidated
+     * handle: a discover session owns the peers its subscribe collected; an
+     * advertise session owns the responder-side peers created for pairing. */
+    int it = 0;
+    for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
+        bool owned = false;
+        if (svc_id != 0) {
+            if (ctx->role == WA_ROLE_DISCOVER) {
+                owned = (rec->subscribe_id == svc_id);
             }
-            wa_event_peer_lost_t lost = { .peer = wa_peer_handle(rec) };
-            wa_peer_free(rec);
-            esp_event_post(WA_EVENT, WA_EVENT_PEER_LOST, &lost, sizeof(lost), portMAX_DELAY);
+#if WA_PAIRING_SUPPORTED
+            else {
+                owned = (rec->own_svc_id == svc_id);
+            }
+#endif
         }
+        if (!owned) {
+            continue;
+        }
+        wa_event_peer_lost_t lost = { .peer = wa_peer_handle(rec) };
+        wa_peer_free(rec);
+        wa_post_event(WA_EVENT_PEER_LOST, &lost, sizeof(lost));
     }
 
     /* Release the slot and announce the session's end */
     wa_event_session_stopped_t stopped = { .session = wa_session_handle_of(ctx) };
-    ctx->in_use = false;
-    esp_event_post(WA_EVENT, WA_EVENT_SESSION_STOPPED, &stopped, sizeof(stopped), portMAX_DELAY);
+    wa_ctx_release(ctx);
+    wa_post_event(WA_EVENT_SESSION_STOPPED, &stopped, sizeof(stopped));
+
+    /* With no session left, remaining peer records (e.g. inbound-NDP seeds)
+     * are orphans: free them so their handles die with an event instead of
+     * lingering until deinit. Never sweep a peer with a live datapath or an
+     * exchange in flight — such handles die later via disconnect/eviction/
+     * deinit. */
+    if (!wa_any_session_active()) {
+        it = 0;
+        for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
+            bool busy = rec->connected || rec->ndp_id != 0 || rec->connect_pending;
+#if WA_PAIRING_SUPPORTED
+            busy = busy || (rec->pairing_state != WA_PAIR_IDLE &&
+                            rec->pairing_state != WA_PAIR_DONE);
+#endif
+            if (busy) {
+                continue;
+            }
+            wa_event_peer_lost_t lost = { .peer = wa_peer_handle(rec) };
+            wa_peer_free(rec);
+            wa_post_event(WA_EVENT_PEER_LOST, &lost, sizeof(lost));
+        }
+    }
     return ret;
 }
 
 esp_err_t wifi_aware_discover_stop(wa_session_handle_t session)
 {
+    wa_api_lock();
     wa_service_ctx_t *ctx = wa_session_lookup(session);
     if (ctx == NULL || ctx->role != WA_ROLE_DISCOVER) {
+        wa_api_unlock();
         ESP_LOGW(TAG, "No active discovery for session 0x%08lx", (unsigned long)session);
         return ESP_ERR_NOT_FOUND;
     }
 
     ESP_LOGI(TAG, "Stopping discovery: %s", ctx->service_name);
-    return wa_service_stop(ctx);
+    esp_err_t ret = wa_service_stop(ctx);
+    wa_api_unlock();
+    return ret;
 }
 
 esp_err_t wifi_aware_advertise_stop(wa_session_handle_t session)
 {
+    wa_api_lock();
     wa_service_ctx_t *ctx = wa_session_lookup(session);
     if (ctx == NULL || ctx->role != WA_ROLE_ADVERTISE) {
+        wa_api_unlock();
         ESP_LOGW(TAG, "No active advertisement for session 0x%08lx", (unsigned long)session);
         return ESP_ERR_NOT_FOUND;
     }
 
     ESP_LOGI(TAG, "Stopping advertise: %s instance=%s", ctx->service_name, ctx->instance_name);
-    return wa_service_stop(ctx);
+    esp_err_t ret = wa_service_stop(ctx);
+    wa_api_unlock();
+    return ret;
 }

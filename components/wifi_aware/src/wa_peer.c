@@ -11,6 +11,7 @@
 #include "wa_peer_i.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_event.h"
 
 static const char *TAG = "wa_peer";
 
@@ -21,6 +22,16 @@ static uint32_t s_seen_tick = 0;    /* upsert counter for oldest-first eviction 
  * or free them through the stop paths. A single spinlock keeps slot
  * alloc/free consistent between the two. */
 static portMUX_TYPE s_pool_lock = portMUX_INITIALIZER_UNLOCKED;
+
+void wa_peer_lock(void)
+{
+    portENTER_CRITICAL(&s_pool_lock);
+}
+
+void wa_peer_unlock(void)
+{
+    portEXIT_CRITICAL(&s_pool_lock);
+}
 
 wa_peer_handle_t wa_peer_handle(const wa_peer_rec_t *rec)
 {
@@ -60,9 +71,11 @@ wa_peer_rec_t *wa_peer_find_by_nmi(const uint8_t nmi[ETH_ALEN])
 
 /* Caller holds s_pool_lock. Free slot, else evict the oldest peer with no
  * datapath and no pairing in flight. Returns NULL when nothing is
- * reclaimable. */
-static wa_peer_rec_t *pool_alloc_locked(void)
+ * reclaimable. *evicted_out is set to the evicted peer's (now stale) handle
+ * so the caller can post WA_EVENT_PEER_LOST outside the critical section. */
+static wa_peer_rec_t *pool_alloc_locked(wa_peer_handle_t *evicted_out)
 {
+    *evicted_out = WA_PEER_NONE;
     for (int i = 0; i < WA_MAX_PEERS; i++) {
         if (!s_peers[i].in_use) {
             return &s_peers[i];
@@ -72,7 +85,7 @@ static wa_peer_rec_t *pool_alloc_locked(void)
     wa_peer_rec_t *oldest = NULL;
     for (int i = 0; i < WA_MAX_PEERS; i++) {
         wa_peer_rec_t *rec = &s_peers[i];
-        bool busy = rec->connected || rec->ndp_id != 0;
+        bool busy = rec->connected || rec->ndp_id != 0 || rec->connect_pending;
 #if WA_PAIRING_SUPPORTED
         busy = busy || (rec->pairing_state != WA_PAIR_IDLE &&
                         rec->pairing_state != WA_PAIR_DONE);
@@ -85,6 +98,7 @@ static wa_peer_rec_t *pool_alloc_locked(void)
         }
     }
     if (oldest != NULL) {
+        *evicted_out = wa_peer_handle(oldest);
         oldest->in_use = false;
     }
     return oldest;
@@ -96,6 +110,7 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
         return NULL;
     }
 
+    wa_peer_handle_t evicted = WA_PEER_NONE;
     portENTER_CRITICAL(&s_pool_lock);
     wa_peer_rec_t *rec = wa_peer_find_by_nmi(nmi);
     if (rec != NULL) {
@@ -104,7 +119,7 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
         return rec;
     }
 
-    rec = pool_alloc_locked();
+    rec = pool_alloc_locked(&evicted);
     if (rec == NULL) {
         portEXIT_CRITICAL(&s_pool_lock);
         ESP_LOGE(TAG, "Peer pool exhausted (%d peers, all busy)", WA_MAX_PEERS);
@@ -122,6 +137,13 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
     rec->last_seen = ++s_seen_tick;
     memcpy(rec->nmi, nmi, ETH_ALEN);
     portEXIT_CRITICAL(&s_pool_lock);
+
+    if (evicted != WA_PEER_NONE) {
+        ESP_LOGW(TAG, "Peer pool full: evicted oldest idle peer (handle 0x%08lx)",
+                 (unsigned long)evicted);
+        wa_event_peer_lost_t lost = { .peer = evicted };
+        esp_event_post(WA_EVENT, WA_EVENT_PEER_LOST, &lost, sizeof(lost), portMAX_DELAY);
+    }
 
     ESP_LOGD(TAG, "New peer record "MACSTR" (handle 0x%08lx)",
              MAC2STR(nmi), (unsigned long)wa_peer_handle(rec));
