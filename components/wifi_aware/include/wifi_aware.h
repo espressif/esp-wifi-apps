@@ -530,6 +530,14 @@ esp_err_t wifi_aware_pairing_set_credentials(wa_peer_handle_t peer, const wa_pai
  * cached NIK). Uses the cached NPK; no bootstrap and no credential exchange.
  * Completion is signalled by WA_EVENT_PAIRING_CONFIRMED.
  *
+ * Note: this is not new capability relative to the pre-handle API — there,
+ * verification ran implicitly when wifi_aware_bootstrap_request() was called
+ * for an already-paired peer (bootstrap silently skipped, verify context
+ * seeded through a global slot the per-peer model removes). This API makes
+ * that existing flow explicit: the caller states which protocol flow it
+ * means, and wifi_aware_pairing_bootstrap_request() refuses already-paired
+ * peers instead of silently substituting verification.
+ *
  * @param[in] peer Already-paired peer
  * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
  *         ESP_ERR_INVALID_STATE if the peer is not already_paired or a
