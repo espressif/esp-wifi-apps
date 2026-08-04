@@ -1467,9 +1467,12 @@ void wa_sd_cleanup_resources(void)
     wa_peer_pool_reset();
 
 #ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
+    /* Keep the GOT_IP6 semaphore alive across deinit/init: a connect attempt
+     * may still be blocked on it when a teardown (e.g. BOOT re-pair) runs,
+     * and deleting it here would free it under the waiter. Just drop any
+     * stale signal; the next attempt drains it again before waiting. */
     if (s_got_ip6_sem != NULL) {
-        vSemaphoreDelete(s_got_ip6_sem);
-        s_got_ip6_sem = NULL;
+        xSemaphoreTake(s_got_ip6_sem, 0);
     }
 #endif
 
