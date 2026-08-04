@@ -45,9 +45,6 @@ static wa_peer_handle_t s_peer = WA_PEER_NONE;
 /* Handle of the running discover session (for stop). */
 static wa_session_handle_t s_session = WA_SESSION_NONE;
 
-/* Bootstrap method negotiated from the peer's svc_match advertisement. */
-static wa_bootstrap_method_t s_selected_method = WA_BOOTSTRAP_NONE;
-
 /* Given once the peer is ready to resolve (discovery matched with pairing
  * disabled, or pairing confirmed) or once the attempt has failed. The blocking
  * example_wifi_aware_connect() waits on it; s_connect_status carries the result
@@ -76,9 +73,6 @@ static void signal_connect_result(esp_err_t status)
 }
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
-/* true when discovery reports the peer is already paired (NIRA verified). */
-static bool s_already_paired = false;
-
 static uint32_t s_pairing_pin;
 
 static void init_pairing_pin(void)
@@ -112,24 +106,36 @@ static void bootstrap_completed_event_handler(void *arg, esp_event_base_t event_
     /* Success: wait for WA_EVENT_PAIRING_CONFIRMED to signal the result. */
 }
 
-static esp_err_t start_pairing_with_peer(void)
+/* Start the pairing flow appropriate for this peer. The handle is the only
+ * input: the peer's current attributes (already_paired, negotiated bootstrap
+ * method) are fetched fresh via wifi_aware_peer_get_info() at decision time
+ * rather than carried around as stale snapshots. */
+static esp_err_t start_pairing_with_peer(wa_peer_handle_t peer)
 {
-    if (s_already_paired) {
+    wa_peer_info_t info;
+    esp_err_t ret = wifi_aware_peer_get_info(peer, &info);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Peer handle 0x%08lx no longer valid: %s",
+                 (unsigned long)peer, esp_err_to_name(ret));
+        return ret;
+    }
+
+    if (info.already_paired) {
         ESP_LOGI(TAG, "Peer already paired; skipping bootstrap and starting PASN verify");
-        esp_err_t ret = wifi_aware_pairing_verify(s_peer);
+        ret = wifi_aware_pairing_verify(peer);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to start PASN verification: %s", esp_err_to_name(ret));
         }
         return ret;
     }
 
-    if (s_selected_method == WA_BOOTSTRAP_NONE) {
+    if (info.selected_method == WA_BOOTSTRAP_NONE) {
         ESP_LOGE(TAG, "Peer did not advertise a compatible pairing bootstrap method");
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    ESP_LOGI(TAG, "Initiating pairing bootstrapping (method=%d)", s_selected_method);
-    esp_err_t ret = wifi_aware_pairing_bootstrap_request(s_peer, s_selected_method);
+    ESP_LOGI(TAG, "Initiating pairing bootstrapping (method=%d)", info.selected_method);
+    ret = wifi_aware_pairing_bootstrap_request(peer, info.selected_method);
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "Pairing bootstrap request sent");
     } else {
@@ -172,9 +178,9 @@ static void peer_lifecycle_handler(void *arg, esp_event_base_t event_base,
 }
 
 /* Invoked from the Wi-Fi event loop for each matched peer. Latches the peer's
- * handle and negotiated method, then either kicks off (non-blocking) pairing
- * or, with pairing disabled, signals example_wifi_aware_connect() to resolve the
- * datapath. Nothing here blocks. */
+ * handle, then either kicks off (non-blocking) pairing or, with pairing
+ * disabled, signals example_wifi_aware_connect() to resolve the datapath.
+ * Nothing here blocks. */
 static void wifi_aware_discovery_callback(wa_session_handle_t session, wa_peer_handle_t peer,
                                           const wa_peer_info_t *info, void *user_ctx)
 {
@@ -185,23 +191,24 @@ static void wifi_aware_discovery_callback(wa_session_handle_t session, wa_peer_h
         ESP_LOGI(TAG, "  Instance Name: %s", info->instance_name);
     }
 #if EXAMPLE_PAIRING_FLOW_ENABLED
-    ESP_LOGI(TAG, "  Vendor: %s, Model: %s, PairingName: %s",
-             info->pairing_info.vendor_name,
-             info->pairing_info.model_name,
-             info->pairing_info.pairing_name);
+    /* Device info (TXT) is only on the air while the publisher is in pairing
+     * mode — Apple's guidelines couple its presence to the DCEA Pairing Setup
+     * bit, so the fields are empty whenever the bit is clear. */
+    if (info->pairing_setup_enabled) {
+        ESP_LOGI(TAG, "  Vendor: %s, Model: %s, PairingName: %s",
+                 info->pairing_info.vendor_name,
+                 info->pairing_info.model_name,
+                 info->pairing_info.pairing_name);
+    }
     ESP_LOGI(TAG, "  Peer capabilities: pairing_setup=%d caching=%d already_paired=%d",
              info->pairing_setup_enabled, info->caching_enabled, info->already_paired);
 #endif
 
     /* Latch the opaque handle — the only identifier needed from here on. */
     s_peer = peer;
-    s_selected_method = info->selected_method;
-#if EXAMPLE_PAIRING_FLOW_ENABLED
-    s_already_paired = info->already_paired;
-#endif
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
-    esp_err_t perr = start_pairing_with_peer();
+    esp_err_t perr = start_pairing_with_peer(peer);
     if (perr != ESP_OK) {
         signal_connect_result(perr);
     }
@@ -264,13 +271,9 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED,
                                                &peer_lifecycle_handler, NULL));
 
-    /* Reset latched discovery state and drop any stale signal for a fresh
+    /* Reset the latched peer and drop any stale signal for a fresh
      * (re-)discovery. */
     s_peer = WA_PEER_NONE;
-    s_selected_method = WA_BOOTSTRAP_NONE;
-#if EXAMPLE_PAIRING_FLOW_ENABLED
-    s_already_paired = false;
-#endif
     xSemaphoreTake(s_connect_sem, 0);
     s_connect_status = ESP_FAIL;
 
