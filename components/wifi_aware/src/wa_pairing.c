@@ -122,7 +122,6 @@ esp_err_t wifi_aware_pairing_bootstrap_request(wa_peer_handle_t peer, wa_bootstr
     rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
     rec->own_svc_id = rec->subscribe_id;
     rec->peer_svc_id = rec->publish_id;
-    rec->pending_method = selected_method;
     rec->pairing_state = WA_PAIR_BOOTSTRAP_SENT;
 
     req.inst_id = rec->subscribe_id;
@@ -263,7 +262,6 @@ esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer)
     rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
     rec->own_svc_id = rec->subscribe_id;
     rec->peer_svc_id = rec->publish_id;
-    rec->pending_method = 0;
     wa_peer_unlock();
 
     wa_pairing_cred_t cred = {0};
@@ -305,7 +303,6 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
         rec->pairing_state = WA_PAIR_BOOTSTRAP_RCVD;
         rec->peer_svc_id = evt->peer_svc_id;
         rec->own_svc_id = evt->own_svc_id;
-        rec->pending_method = evt->methods;
         wa_peer_unlock();
 
         wa_event_bootstrap_indication_t ind = {0};

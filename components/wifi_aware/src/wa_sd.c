@@ -183,9 +183,9 @@ static wa_context_t s_ctx;
  * Mirrors the peer pool's s_pool_lock; never held across driver calls. */
 static portMUX_TYPE s_sess_lock = portMUX_INITIALIZER_UNLOCKED;
 
-/* Serializes the session-mutating APIs (advertise/discover/stop/pairing
- * window) so a cancel+republish can never interleave with a stop on the same
- * service. Created on first handler registration, never deleted (same
+/* Serializes the session-mutating APIs (advertise/discover/stop) so two
+ * stops, or a stop and a new session claiming the same slot, can never
+ * interleave. Created on first handler registration, never deleted (same
  * slot-lifetime rationale as wa_peer_rec_t::connect_sem). */
 static SemaphoreHandle_t s_api_mutex = NULL;
 
@@ -468,20 +468,6 @@ static esp_err_t parse_gsp_subattribute_for_ptr_query(const uint8_t *ssi, uint16
     return ESP_OK;
 }
 
-/**
- * @brief Parse SSI for PTR query and add to linked list
- *
- * This function parses the Service Specific Info from a NAN service match event,
- * extracts the PTR record information, and creates a linked list node to store it.
- *
- * @param nmi Peer's NAN Management Interface MAC address
- * @param ssi Service Specific Info buffer
- * @param ssi_len Length of SSI buffer
- * @param publish_id Peer's NAN publish ID
- * @param subscribe_id Our NAN subscribe ID
- * @param ndpe_support Whether publisher supports NDPE (SSI in NDP frames) - only used in ESP-IDF >= 6.1
- * @return ESP_OK on success, error code otherwise
- */
 #if WA_PAIRING_SUPPORTED
 /**
  * @brief Copy a TXT value into a fixed-size field, truncating to fit.
@@ -529,6 +515,14 @@ static void parse_pairing_info_from_txt(wa_pairing_info_t *info,
 }
 #endif /* WA_PAIRING_SUPPORTED */
 
+/**
+ * @brief Parse a service-match SSI and record the peer in the pool
+ *
+ * Extracts the PTR record information (instance name, TXT pairing info) from
+ * the Service Specific Info of a NAN service match event and stores it on the
+ * peer's pool record (upserted by NMI, so a rediscovered peer keeps its slot).
+ * The updated record is returned via @p out_record.
+ */
 #if WA_PAIRING_SUPPORTED
 static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uint16_t ssi_len,
                                          uint8_t publish_id, uint8_t subscribe_id, bool ndpe_support,
@@ -1522,7 +1516,7 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
     wa_discovery_cb_t callback = cfg->callback;
 #if !WA_SECURE_NDP_SUPPORTED
     if (security != NULL && security->mode != WA_SEC_OPEN) {
-        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
+        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_SECURITY)");
         return ESP_ERR_NOT_SUPPORTED;
     }
 #endif
@@ -1628,7 +1622,7 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
         subscribe_cfg.security_reqd = 1;
         subscribe_cfg.security_cfg = &sec_params;
 #else
-        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
+        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_SECURITY)");
         return ESP_ERR_NOT_SUPPORTED;
 #endif
     }
@@ -2057,7 +2051,7 @@ static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
         publish_cfg.security_reqd = 1;
         publish_cfg.security_cfg = &sec_params;
 #else
-        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
+        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_SECURITY)");
         return ESP_ERR_NOT_SUPPORTED;
 #endif
     }
@@ -2121,7 +2115,7 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
     uint32_t timeout = cfg->ttl_sec;
 #if !WA_SECURE_NDP_SUPPORTED
     if (security != NULL && security->mode != WA_SEC_OPEN) {
-        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_ENCRYPTED_DATAPATH)");
+        ESP_LOGE(TAG, "Secure NDP not supported in this build (enable CONFIG_ESP_WIFI_NAN_SECURITY)");
         return ESP_ERR_NOT_SUPPORTED;
     }
 #endif

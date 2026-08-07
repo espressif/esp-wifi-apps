@@ -77,7 +77,6 @@ typedef struct wa_peer_rec {
     uint8_t pairing_role;       /* enum nan_pairing_role */
     uint8_t peer_svc_id;        /* peer's instance id from the bootstrap event */
     uint8_t own_svc_id;         /* our instance id from the bootstrap event */
-    uint16_t pending_method;    /* WIFI_NAN_BOOTSTRAP_* bit in flight */
 #endif
 
     /* Connection (NDP) state */
