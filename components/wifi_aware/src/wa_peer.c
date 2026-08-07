@@ -185,6 +185,26 @@ void wa_peer_free(wa_peer_rec_t *rec)
     }
 }
 
+bool wa_peer_free_matching(wa_peer_rec_t *rec, wa_peer_handle_t handle)
+{
+    if (rec == NULL || handle == WA_PEER_NONE) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_pool_lock);
+    if (!rec->in_use || wa_peer_handle(rec) != handle) {
+        portEXIT_CRITICAL(&s_pool_lock);
+        return false;
+    }
+    rec->in_use = false;
+    rec->connect_status = -1;
+    portEXIT_CRITICAL(&s_pool_lock);
+
+    if (rec->connect_sem != NULL) {
+        xSemaphoreGive(rec->connect_sem);
+    }
+    return true;
+}
+
 void wa_peer_pool_reset(void)
 {
     portENTER_CRITICAL(&s_pool_lock);

@@ -300,11 +300,13 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
                      MAC2STR(evt->peer_nmi));
             return;
         }
+        wa_peer_lock();
         rec->pairing_role = NAN_PAIRING_ROLE_RESPONDER;
         rec->pairing_state = WA_PAIR_BOOTSTRAP_RCVD;
         rec->peer_svc_id = evt->peer_svc_id;
         rec->own_svc_id = evt->own_svc_id;
         rec->pending_method = evt->methods;
+        wa_peer_unlock();
 
         wa_event_bootstrap_indication_t ind = {0};
         ind.peer = wa_peer_handle(rec);
@@ -324,10 +326,12 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
              * wifi_aware_pairing_start(). */
             rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
             if (rec != NULL) {
+                wa_peer_lock();
                 rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
                 rec->pairing_state = WA_PAIR_BOOTSTRAP_SENT;
                 rec->peer_svc_id = evt->peer_svc_id;
                 rec->own_svc_id = evt->own_svc_id;
+                wa_peer_unlock();
                 ESP_LOGI(TAG, "Re-seeded peer record for completed bootstrap with "MACSTR,
                          MAC2STR(evt->peer_nmi));
             }
@@ -343,7 +347,9 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
                          ? WA_BOOTSTRAP_PINCODE : WA_BOOTSTRAP_NONE;
 
         if (rec != NULL && evt->status != WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
+            wa_peer_lock();
             rec->pairing_state = WA_PAIR_IDLE;
+            wa_peer_unlock();
         }
 
         esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_COMPLETED, &out, sizeof(out), portMAX_DELAY);
@@ -381,12 +387,18 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
                  MAC2STR(evt->peer_nmi));
     }
 
+    wa_peer_lock();
     if (evt->status == 0) {
         rec->pairing_state = WA_PAIR_DONE;
         rec->already_paired = true;
-        ESP_LOGI(TAG, "Pairing confirmed with "MACSTR, MAC2STR(evt->peer_nmi));
     } else {
         rec->pairing_state = WA_PAIR_IDLE;
+    }
+    wa_peer_unlock();
+
+    if (evt->status == 0) {
+        ESP_LOGI(TAG, "Pairing confirmed with "MACSTR, MAC2STR(evt->peer_nmi));
+    } else {
         ESP_LOGW(TAG, "Pairing failed with "MACSTR" (status=%u, reason=%u)",
                  MAC2STR(evt->peer_nmi), evt->status, evt->reason_code);
     }

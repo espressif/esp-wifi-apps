@@ -1203,11 +1203,14 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
 /**
  * @brief Fill a public endpoint struct from a connected peer record
  */
-static void wa_fill_endpoint(const wa_peer_rec_t *rec, wa_endpoint_t *ep)
+/* Takes an address/port snapshot copied under the pool lock, not the record
+ * itself: this calls into esp_netif, so it must run unlocked, and by then the
+ * record may have been freed and re-used. */
+static void wa_fill_endpoint(const ip6_addr_t *addr, uint16_t port, wa_endpoint_t *ep)
 {
     memset(ep, 0, sizeof(*ep));
-    memcpy(&ep->addr, &rec->ipv6_addr, sizeof(ep->addr));
-    ep->port = rec->port;
+    memcpy(&ep->addr, addr, sizeof(ep->addr));
+    ep->port = port;
     ep->netif = s_nan_netif;
     ep->netif_index = (s_nan_netif != NULL)
                           ? (uint8_t)esp_netif_get_netif_impl_index(s_nan_netif) : 0;
@@ -1298,6 +1301,8 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         bool outbound;
         wa_peer_handle_t handle;
         SemaphoreHandle_t sem;
+        ip6_addr_t peer_addr;
+        uint16_t peer_port;
 
         /* Result fields are read by a blocked wifi_aware_connect() on an app
          * task; mutate them under the pool lock and give/post outside it. */
@@ -1312,6 +1317,8 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         found_record->connect_status = evt->status;
         handle = wa_peer_handle(found_record);
         sem = found_record->connect_sem;
+        peer_addr = found_record->ipv6_addr;
+        peer_port = found_record->port;
         wa_peer_unlock();
 
         if (sem != NULL) {
@@ -1321,7 +1328,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         if (accepted) {
             wa_event_datapath_connected_t out = {0};
             out.peer = handle;
-            wa_fill_endpoint(found_record, &out.endpoint);
+            wa_fill_endpoint(&peer_addr, peer_port, &out.endpoint);
             out.inbound = !outbound;
             esp_event_post(WA_EVENT, WA_EVENT_DATAPATH_CONNECTED, &out, sizeof(out), portMAX_DELAY);
         } else if (outbound) {
@@ -1349,15 +1356,24 @@ static void nan_ndp_terminated_event_handler(void *arg, esp_event_base_t event_b
     wifi_event_ndp_terminated_t *evt = (wifi_event_ndp_terminated_t *)event_data;
     ESP_LOGI(TAG, "NDP Terminated: [NDP ID: %d]", evt->ndp_id);
 
-    /* Clear per-peer connection state for the ended datapath */
+    /* Clear per-peer connection state for the ended datapath. Match and
+     * mutate under the pool lock (the app-side connect/disconnect paths read
+     * these fields locked); post outside it. */
     int it = 0;
     for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
-        if (rec->ndp_id != 0 && rec->ndp_id == evt->ndp_id) {
+        wa_peer_handle_t handle = WA_PEER_NONE;
+
+        wa_peer_lock();
+        if (rec->in_use && rec->ndp_id != 0 && rec->ndp_id == evt->ndp_id) {
             rec->connected = false;
             rec->ndp_id = 0;
+            handle = wa_peer_handle(rec);
+        }
+        wa_peer_unlock();
 
+        if (handle != WA_PEER_NONE) {
             wa_event_datapath_disconnected_t out = {0};
-            out.peer = wa_peer_handle(rec);
+            out.peer = handle;
             out.reason = evt->reason;
             esp_event_post(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED, &out, sizeof(out), portMAX_DELAY);
             break;
@@ -1832,12 +1848,7 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
         port = rec->port;
         wa_peer_unlock();
 
-        memset(out, 0, sizeof(*out));
-        memcpy(&out->addr, &addr, sizeof(out->addr));
-        out->port = port;
-        out->netif = s_nan_netif;
-        out->netif_index = (s_nan_netif != NULL)
-                               ? (uint8_t)esp_netif_get_netif_impl_index(s_nan_netif) : 0;
+        wa_fill_endpoint(&addr, port, out);
         ESP_LOGI(TAG, "Resolved port: %u", out->port);
     }
 
@@ -2274,11 +2285,17 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
 
     /* Free the peer records this session owns, announcing each invalidated
      * handle: a discover session owns the peers its subscribe collected; an
-     * advertise session owns the responder-side peers created for pairing. */
+     * advertise session owns the responder-side peers created for pairing.
+     * Inspect under the pool lock and free through the handle-validated
+     * wa_peer_free_matching(): the event task can evict and re-use a slot
+     * between the inspection and the free. */
     int it = 0;
     for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
-        bool owned = false;
-        if (svc_id != 0) {
+        wa_peer_handle_t handle = WA_PEER_NONE;
+
+        wa_peer_lock();
+        if (rec->in_use && svc_id != 0) {
+            bool owned = false;
             if (ctx->role == WA_ROLE_DISCOVER) {
                 owned = (rec->subscribe_id == svc_id);
             }
@@ -2287,13 +2304,16 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
                 owned = (rec->own_svc_id == svc_id);
             }
 #endif
+            if (owned) {
+                handle = wa_peer_handle(rec);
+            }
         }
-        if (!owned) {
-            continue;
+        wa_peer_unlock();
+
+        if (handle != WA_PEER_NONE && wa_peer_free_matching(rec, handle)) {
+            wa_event_peer_lost_t lost = { .peer = handle };
+            wa_post_event(WA_EVENT_PEER_LOST, &lost, sizeof(lost));
         }
-        wa_event_peer_lost_t lost = { .peer = wa_peer_handle(rec) };
-        wa_peer_free(rec);
-        wa_post_event(WA_EVENT_PEER_LOST, &lost, sizeof(lost));
     }
 
     /* Release the slot and announce the session's end */
@@ -2309,17 +2329,24 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
     if (!wa_any_session_active()) {
         it = 0;
         for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
-            bool busy = rec->connected || rec->ndp_id != 0 || rec->connect_pending;
+            wa_peer_handle_t handle = WA_PEER_NONE;
+
+            wa_peer_lock();
+            bool busy = !rec->in_use ||
+                        rec->connected || rec->ndp_id != 0 || rec->connect_pending;
 #if WA_PAIRING_SUPPORTED
             busy = busy || (rec->pairing_state != WA_PAIR_IDLE &&
                             rec->pairing_state != WA_PAIR_DONE);
 #endif
-            if (busy) {
-                continue;
+            if (!busy) {
+                handle = wa_peer_handle(rec);
             }
-            wa_event_peer_lost_t lost = { .peer = wa_peer_handle(rec) };
-            wa_peer_free(rec);
-            wa_post_event(WA_EVENT_PEER_LOST, &lost, sizeof(lost));
+            wa_peer_unlock();
+
+            if (handle != WA_PEER_NONE && wa_peer_free_matching(rec, handle)) {
+                wa_event_peer_lost_t lost = { .peer = handle };
+                wa_post_event(WA_EVENT_PEER_LOST, &lost, sizeof(lost));
+            }
         }
     }
     return ret;
