@@ -18,22 +18,12 @@
 
 static const char *TAG = "wa_service";
 
-#if CONFIG_EXAMPLE_WA_COMPAT_ANDROID
-#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_ANDROID
-#elif CONFIG_EXAMPLE_WA_COMPAT_IOS
-#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_IOS
-#else
-#define EXAMPLE_WA_COMPAT_MODE WA_COMPAT_DEFAULT
-#endif
-
-/* Android peers do not support NAN pairing: even with pairing support compiled
- * in, Android compat mode must advertise passphrase-secured NDP — a PIN-pairing
- * credential would reject the peer's PMKID at NDP setup. */
-#if CONFIG_ESP_WIFI_NAN_PAIRING && !CONFIG_EXAMPLE_WA_COMPAT_ANDROID
-#define EXAMPLE_PAIRING_FLOW_ENABLED 1
-#else
-#define EXAMPLE_PAIRING_FLOW_ENABLED 0
-#endif
+/* Peer-platform compatibility is the component-wide Kconfig choice
+ * (CONFIG_WIFI_AWARE_COMPAT_MODE). Android compat mode compiles pairing out
+ * of the component (WA_PAIRING_SUPPORTED = 0) — a PIN-pairing credential
+ * would reject the peer's PMKID at NDP setup — so the example advertises
+ * passphrase-secured NDP automatically. */
+#define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
 static uint32_t s_pairing_pin;
@@ -89,7 +79,6 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
         .hostname = s_hostname,
-        .compat_mode = EXAMPLE_WA_COMPAT_MODE,
 #if WA_PAIRING_SUPPORTED
         .erase_old_creds = erase_previous_pairing,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE

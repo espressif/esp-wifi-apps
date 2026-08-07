@@ -17,7 +17,6 @@ static const char *TAG = "wifi_aware";
 /* Init config and NAN netif (shared with wa_sd.c via wa_sd_i.h) */
 const char *s_config_hostname = NULL;
 esp_netif_t *s_nan_netif = NULL;
-wa_compat_mode_t s_compat_mode = WA_COMPAT_DEFAULT;
 
 #if WA_PAIRING_SUPPORTED
 wa_pending_pairing_t s_pending_pairing;
@@ -55,25 +54,17 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 
     ESP_LOGI(TAG, "Initializing Wi-Fi Aware service");
 
-    /* Validate the peer-platform compatibility mode up front; the driver call
-     * happens after NAN start (starting NAN resets the driver's param block). */
-    const wa_compat_mode_t compat = (config != NULL) ? config->compat_mode : WA_COMPAT_DEFAULT;
-    s_compat_mode = compat;
+    /* Peer-platform compatibility is the component-wide Kconfig choice
+     * CONFIG_WIFI_AWARE_COMPAT_MODE; the driver call happens after NAN start
+     * (starting NAN resets the driver's param block). */
 #if WA_COMPAT_MODE_SUPPORTED
-    nan_compatibility_mode_t nan_compat;
-    switch (compat) {
-    case WA_COMPAT_DEFAULT: nan_compat = NAN_COMPATIBILITY_MODE_DEFAULT; break;
-    case WA_COMPAT_IOS:     nan_compat = NAN_COMPATIBILITY_MODE_IOS;     break;
-    case WA_COMPAT_ANDROID: nan_compat = NAN_COMPATIBILITY_MODE_ANDROID; break;
-    default:
-        ESP_LOGE(TAG, "Invalid compatibility mode %d", compat);
-        return ESP_ERR_INVALID_ARG;
-    }
+#if defined(CONFIG_WIFI_AWARE_COMPAT_ANDROID)
+    const nan_compatibility_mode_t nan_compat = NAN_COMPATIBILITY_MODE_ANDROID;
+#elif defined(CONFIG_WIFI_AWARE_COMPAT_IOS)
+    const nan_compatibility_mode_t nan_compat = NAN_COMPATIBILITY_MODE_IOS;
 #else
-    if (compat != WA_COMPAT_DEFAULT) {
-        ESP_LOGE(TAG, "Compatibility mode %d requires IDF >= v6.2 with NAN sync enabled", compat);
-        return ESP_ERR_NOT_SUPPORTED;
-    }
+    const nan_compatibility_mode_t nan_compat = NAN_COMPATIBILITY_MODE_DEFAULT;
+#endif
 #endif
 
     /* Reuse an existing NAN netif if the application already created one */
@@ -102,7 +93,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             /* Device-global IGTKSA/BIGTKSA (Beacon + multicast-SDF BIP). Not in
              * Android compat mode: Android supports no group ciphers, and the
              * device-global setting forces GTKSA onto every published service. */
-            nan_cfg.group_mgmt_prot = (compat != WA_COMPAT_ANDROID);
+            nan_cfg.group_mgmt_prot = !WA_ANDROID_COMPAT;
 #endif
             ret = esp_wifi_nan_sync_start(&nan_cfg);
         }
@@ -128,10 +119,10 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
      * begun yet, so the first SDFs still pick up the right framing. */
     esp_err_t compat_ret = esp_nan_set_compatibility_mode_internal(nan_compat);
     if (compat_ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to set compatibility mode %d: %s", compat, esp_err_to_name(compat_ret));
+        ESP_LOGE(TAG, "Failed to set compatibility mode %d: %s", nan_compat, esp_err_to_name(compat_ret));
         return compat_ret;
     }
-    ESP_LOGI(TAG, "Compatibility mode set: %d", compat);
+    ESP_LOGI(TAG, "Compatibility mode set: %d", nan_compat);
 #endif
 
 

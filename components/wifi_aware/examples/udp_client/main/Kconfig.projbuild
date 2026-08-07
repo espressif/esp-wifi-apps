@@ -14,38 +14,18 @@ menu "Example Configuration"
         help
             Passphrase for NCS-SK-128 NAN datapath security (8-63 characters).
 
-    choice EXAMPLE_WA_COMPAT_MODE
-        prompt "Peer platform compatibility"
-        default EXAMPLE_WA_COMPAT_DEFAULT
-        help
-            Target peer OS for Wi-Fi Aware interop. Android peers require the
-            GSP bit in the Service Descriptor Attribute; select Android when
-            the peer is an Android device. Android does not support NAN
-            pairing — also disable ESP_WIFI_NAN_PAIRING (Component config →
-            Wi-Fi) so the example uses passphrase-secured NDP instead.
-
-        config EXAMPLE_WA_COMPAT_DEFAULT
-            bool "Default (ESP peers)"
-
-        config EXAMPLE_WA_COMPAT_IOS
-            bool "iOS"
-
-        config EXAMPLE_WA_COMPAT_ANDROID
-            bool "Android"
-    endchoice
-
     config EXAMPLE_NAN_PAIRING_PIN
         int "Static pairing PIN (6 digits)"
         range 0 999999
         default 0
-        depends on ESP_WIFI_NAN_PAIRING
+        depends on ESP_WIFI_NAN_PAIRING && !WIFI_AWARE_COMPAT_ANDROID
         help
             6-digit PIN used for NAN pairing. Must match the PIN shown on the
             publisher.
 
     config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         bool "Persist NAN pairing credentials to NVS"
-        depends on ESP_WIFI_NAN_PAIRING
+        depends on ESP_WIFI_NAN_PAIRING && !WIFI_AWARE_COMPAT_ANDROID
         default y
         help
             Cache peer NIK/NPK to NVS so pairing survives a reboot. Also enables

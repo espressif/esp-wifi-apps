@@ -1,7 +1,8 @@
 set(srcs "src/wa_sd.c" "src/wa_init.c")
 
 # Pairing support lives entirely in wa_pairing.c; only build it when enabled.
-if(CONFIG_ESP_WIFI_NAN_PAIRING)
+# Android compat mode compiles pairing out (Android peers don't support it).
+if(CONFIG_ESP_WIFI_NAN_PAIRING AND NOT CONFIG_WIFI_AWARE_COMPAT_ANDROID)
     list(APPEND srcs "src/wa_pairing.c")
 endif()
 

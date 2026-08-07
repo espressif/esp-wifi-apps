@@ -23,7 +23,13 @@
 /* Shared state (defined in wa_init.c, used in wa_sd.c) */
 extern esp_netif_t *s_nan_netif;
 extern const char *s_config_hostname;
-extern wa_compat_mode_t s_compat_mode;
+
+/* Component-wide peer-platform compatibility (Kconfig choice) */
+#ifdef CONFIG_WIFI_AWARE_COMPAT_ANDROID
+#define WA_ANDROID_COMPAT 1
+#else
+#define WA_ANDROID_COMPAT 0
+#endif
 
 /* Serialize access to the peer-record list (app APIs vs Wi-Fi event handlers).
  * Do not call blocking Wi-Fi APIs while holding this lock. */

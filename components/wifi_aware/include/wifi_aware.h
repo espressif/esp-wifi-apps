@@ -39,8 +39,9 @@ extern "C" {
 #endif
 
 /* Device-global NAN group management protection (IGTKSA/BIGTKSA) — the
- * wifi_nan_sync_config_t::group_mgmt_prot field was added in IDF v6.2. */
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 2, 0)
+ * wifi_nan_sync_config_t::group_mgmt_prot field is on release/v6.1
+ * (backported at v6.1-beta1-334). */
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
 #define WA_GROUP_MGMT_PROT_SUPPORTED  1
 #else
 #define WA_GROUP_MGMT_PROT_SUPPORTED  0
@@ -52,18 +53,27 @@ extern "C" {
 #define WA_SECURE_NDP_SUPPORTED  0
 #endif
 
-#ifdef CONFIG_ESP_WIFI_NAN_PAIRING
+/* Android peers do not support NAN pairing: Android compat mode
+ * (CONFIG_WIFI_AWARE_COMPAT_ANDROID) compiles pairing out even when
+ * CONFIG_ESP_WIFI_NAN_PAIRING is enabled, and datapaths use
+ * passphrase-secured NDP instead. */
+#if defined(CONFIG_ESP_WIFI_NAN_PAIRING) && !defined(CONFIG_WIFI_AWARE_COMPAT_ANDROID)
 #define WA_PAIRING_SUPPORTED     1
 #else
 #define WA_PAIRING_SUPPORTED     0
 #endif
 
 /* Peer-platform compatibility mode (esp_nan_set_compatibility_mode_internal)
- * was added in IDF v6.2 and requires NAN synchronised discovery. */
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 2, 0) && defined(CONFIG_ESP_WIFI_NAN_SYNC_ENABLE)
+ * is on release/v6.1 and requires NAN synchronised discovery. The mode is a
+ * component-wide build-time choice: CONFIG_WIFI_AWARE_COMPAT_MODE. */
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0) && defined(CONFIG_ESP_WIFI_NAN_SYNC_ENABLE)
 #define WA_COMPAT_MODE_SUPPORTED 1
 #else
 #define WA_COMPAT_MODE_SUPPORTED 0
+#endif
+
+#if !WA_COMPAT_MODE_SUPPORTED && (defined(CONFIG_WIFI_AWARE_COMPAT_IOS) || defined(CONFIG_WIFI_AWARE_COMPAT_ANDROID))
+#error "CONFIG_WIFI_AWARE_COMPAT_IOS/ANDROID require IDF >= v6.1 with CONFIG_ESP_WIFI_NAN_SYNC_ENABLE"
 #endif
 
 /**
@@ -86,26 +96,14 @@ typedef enum {
 } wa_trigger_t;
 
 /**
- * @brief Peer-platform compatibility mode
- *
- * Tunes NAN discovery framing for the peer's OS. Android peers require the
- * GSP (Generic Service Protocol) bit in the Service Descriptor Attribute;
- * iOS and ESP peers use the default framing. Non-default modes require
- * IDF >= v6.2 (see WA_COMPAT_MODE_SUPPORTED).
- */
-typedef enum {
-    WA_COMPAT_DEFAULT = 0,  /**< Default framing (ESP peers) */
-    WA_COMPAT_IOS,          /**< Interoperate with iOS Wi-Fi Aware peers */
-    WA_COMPAT_ANDROID,      /**< Interoperate with Android Wi-Fi Aware peers */
-} wa_compat_mode_t;
-
-/**
  * @brief Wi-Fi Aware init configuration
+ *
+ * The peer-platform compatibility mode is not part of this config: it is the
+ * component-wide Kconfig choice CONFIG_WIFI_AWARE_COMPAT_MODE.
  */
 typedef struct {
     wa_trigger_t trigger;   /**< External trigger source (currently WA_TRIGGER_NONE only) */
     char *hostname;         /**< Device hostname (SRV target). Must be unique per device. Required for advertising. */
-    wa_compat_mode_t compat_mode; /**< Peer-platform compatibility mode (WA_COMPAT_DEFAULT if unused) */
 #if WA_PAIRING_SUPPORTED
     bool use_nvs_for_caching; /**< Persist peer NIK/NPK to NVS across reboots (wifi_nan_sync_config_t) */
     bool erase_old_creds;   /**< If true, erase saved NAN pairing credentials before starting NAN sync. */

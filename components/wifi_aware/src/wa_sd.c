@@ -933,7 +933,7 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
      * Android peers, so the datapath is initiated directly after discovery and
      * the SRV record (transport port) is taken from the NDP confirm SSI instead.
      */
-    if (s_compat_mode == WA_COMPAT_ANDROID) {
+    if (WA_ANDROID_COMPAT) {
         ESP_LOGI(TAG, "Android compat mode: skipping SRV Follow-up, proceeding directly to NDP");
         return;
     }
@@ -1565,7 +1565,7 @@ esp_err_t wifi_aware_service_discover(const wa_service_info_t *desc, const wa_dp
      * Actual key exchange is gated on the peer also advertising support in its
      * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
      * advertise them in Android compat mode. */
-    if (s_compat_mode != WA_COMPAT_ANDROID) {
+    if (!WA_ANDROID_COMPAT) {
         sec_params.group_data_prot = 1;
         sec_params.group_mgmt_prot = 1;
     }
@@ -1930,8 +1930,8 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
      * broadcast unsolicited publish SDFs in every DW; solicited-only would
      * leave both sides silent. */
     wifi_nan_publish_cfg_t publish_cfg = {
-        .type = (s_compat_mode == WA_COMPAT_ANDROID) ? NAN_PUBLISH_UNSOLICITED
-                                                     : NAN_PUBLISH_SOLICITED,
+        .type = WA_ANDROID_COMPAT ? NAN_PUBLISH_UNSOLICITED
+                                  : NAN_PUBLISH_SOLICITED,
         .datapath_reqd = 1,
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
         .ndp_resp_needed = 1,
@@ -1949,7 +1949,7 @@ esp_err_t wifi_aware_service_advertise(wa_service_cfg_t *service_cfg, uint16_t p
      * Actual key exchange is gated on the peer also advertising support in its
      * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
      * advertise them in Android compat mode. */
-    if (s_compat_mode != WA_COMPAT_ANDROID) {
+    if (!WA_ANDROID_COMPAT) {
         sec_params.group_data_prot = 1;
         sec_params.group_mgmt_prot = 1;
     }

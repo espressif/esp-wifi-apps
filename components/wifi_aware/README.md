@@ -7,6 +7,11 @@ point or internet connection**, using IPv6 link-local addresses over a secured N
 Service discovery follows DNS-SD compatible patterns, so ESP devices can also interoperate with other
 Wi-Fi Aware devices on the same network.
 
+Peer-platform compatibility (default / iOS / Android) is a component-wide
+build-time choice: `CONFIG_WIFI_AWARE_COMPAT_MODE` (menuconfig → Wi-Fi Aware
+Configuration). Android peers do not support NAN pairing, so Android mode
+compiles pairing out and datapaths use passphrase-secured NDP instead.
+
 ## Supported Targets
 
 | SoC | NAN support |
@@ -198,7 +203,8 @@ wifi_aware_request_connection("Office Printer", &addr, &port);
 
 ## Requirements
 
-- ESP-IDF `>=5.2`
+- ESP-IDF `>=5.2` (compatibility modes and group management protection need
+  `>=6.1`)
 - Wi-Fi NAN enabled (`CONFIG_ESP_WIFI_NAN_ENABLE=y`, `CONFIG_ESP_WIFI_NAN_SYNC_ENABLE=y`)
 - NAN security/pairing enabled for secured datapath (`CONFIG_ESP_WIFI_NAN_SECURITY=y`,
   `CONFIG_ESP_WIFI_NAN_PAIRING=y`)
