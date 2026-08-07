@@ -11,8 +11,9 @@
  * (udp_server.c) never touches the Wi-Fi Aware API directly.
  *
  * Peers are referenced by the opaque wa_peer_handle_t carried in WA_EVENT
- * payloads; connections are observed via WA_EVENT_DATAPATH_CONNECTED /
- * _DISCONNECTED rather than inferred from IP events.
+ * payloads. Datapath lifecycle is logged from WA_EVENT_DATAPATH_CONNECTED /
+ * _DISCONNECTED; the UDP task itself still starts from IP_EVENT_GOT_IP6
+ * (udp_server.c), which delivers the link-local address the socket binds to.
  */
 #include <string.h>
 #include "esp_log.h"
@@ -35,6 +36,10 @@ static const char *TAG = "wa_service";
 
 /* Handle of the running advertise session (for stop). */
 static wa_session_handle_t s_session = WA_SESSION_NONE;
+
+/* True once wifi_aware_init() has succeeded, so example_wifi_aware_stop() can
+ * be called idempotently (mirrors the client's guard). */
+static bool s_wa_running = false;
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
 static uint32_t s_pairing_pin;
@@ -87,6 +92,20 @@ static void bootstrap_indication_event_handler(void *arg, esp_event_base_t event
         ESP_LOGE(TAG, "Failed to arm pairing credentials: %s", esp_err_to_name(err));
     }
 }
+
+/* Pairing outcome on the responder: the event fires for both roles, and
+ * without this a failed PASN exchange is invisible in the server log. */
+static void pairing_confirm_event_handler(void *arg, esp_event_base_t event_base,
+                                          int32_t event_id, void *event_data)
+{
+    wa_event_pairing_confirmed_t *evt = (wa_event_pairing_confirmed_t *)event_data;
+    if (evt->status == 0) {
+        ESP_LOGI(TAG, "Pairing confirmed (peer=0x%08lx)", (unsigned long)evt->peer);
+    } else {
+        ESP_LOGW(TAG, "Pairing failed (peer=0x%08lx, reason=%d)",
+                 (unsigned long)evt->peer, evt->reason_code);
+    }
+}
 #endif /* EXAMPLE_PAIRING_FLOW_ENABLED */
 
 /* Datapath lifecycle: the publisher now sees clients connect and disconnect
@@ -110,10 +129,16 @@ static void datapath_event_handler(void *arg, esp_event_base_t event_base,
 
 esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
 {
+#if CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+    const bool erase_old = erase_previous_pairing;
+#else
+    const bool erase_old = false;
+    (void)erase_previous_pairing;
+#endif
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
         .hostname = s_hostname,
-        .erase_old_creds = erase_previous_pairing,
+        .erase_old_creds = erase_old,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         .use_nvs_for_caching = true,
 #else
@@ -121,6 +146,7 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
 #endif
     };
     ESP_RETURN_ON_ERROR(wifi_aware_init(&wa_cfg), TAG, "Failed to initialize Wi-Fi Aware");
+    s_wa_running = true;
 
     ESP_LOGI(TAG, "Starting Wi-Fi Aware advertisement: %s", CONFIG_EXAMPLE_INSTANCE_NAME);
 
@@ -135,6 +161,10 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
     ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
                                                WA_EVENT_BOOTSTRAP_INDICATION,
                                                &bootstrap_indication_event_handler,
+                                               NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WA_EVENT,
+                                               WA_EVENT_PAIRING_CONFIRMED,
+                                               &pairing_confirm_event_handler,
                                                NULL));
     static wa_pairing_info_t pinfo = {
         .vendor_name = "Espressif",
@@ -181,6 +211,11 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
 
 esp_err_t example_wifi_aware_stop(void)
 {
+    if (!s_wa_running) {
+        return ESP_OK;
+    }
+    s_wa_running = false;
+
     esp_err_t ret = wifi_aware_advertise_stop(s_session);
     if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "Failed to stop service advertisement: %s", esp_err_to_name(ret));

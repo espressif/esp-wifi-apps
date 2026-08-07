@@ -163,11 +163,16 @@ static void on_match(wa_session_handle_t session, wa_peer_handle_t peer,
     /* copy the handle; defer blocking work to your own task */
 }
 
+const wa_dp_security_cfg_t security = {   /* must match the publisher's mode */
+    .mode = WA_SEC_PIN_PAIRING,
+    .pairing = { .caching_enabled = true },
+};
 const wa_subscribe_cfg_t sub_cfg = {
     .service_type = "myservice",
     .proto        = WA_PROTO_UDP,
     .timeout_sec  = 10,
     .stop_on_first_match = true,
+    .security     = &security,
     .callback     = on_match,
 };
 wa_session_handle_t session;

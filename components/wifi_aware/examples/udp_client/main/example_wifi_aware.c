@@ -178,9 +178,7 @@ static void peer_lifecycle_handler(void *arg, esp_event_base_t event_base,
 static void wifi_aware_discovery_callback(wa_session_handle_t session, wa_peer_handle_t peer,
                                           const wa_peer_info_t *info, void *user_ctx)
 {
-    ESP_LOGI(TAG, "Service discovery completed");
-
-    ESP_LOGI(TAG, "--- Discovered Service ---");
+    ESP_LOGI(TAG, "Matched peer 0x%08lx:", (unsigned long)peer);
     if (info->instance_name[0] != '\0') {
         ESP_LOGI(TAG, "  Instance Name: %s", info->instance_name);
     }
