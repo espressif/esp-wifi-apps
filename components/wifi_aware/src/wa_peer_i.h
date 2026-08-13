@@ -60,6 +60,9 @@ typedef struct wa_peer_rec {
     uint8_t nmi[ETH_ALEN];
     uint8_t publish_id;
     uint8_t subscribe_id;
+    uint8_t own_svc_id;         /* our publish/subscribe instance id that owns this
+                                 * record (stamped on every creation path; session
+                                 * stop frees its peers by matching this id) */
 
     /* Discovery attributes (source of wa_peer_info_t snapshots) */
     char instance_name[WA_INSTANCE_NAME_MAX_LEN + 1];
@@ -76,7 +79,6 @@ typedef struct wa_peer_rec {
     wa_pairing_state_t pairing_state;
     uint8_t pairing_role;       /* enum nan_pairing_role */
     uint8_t peer_svc_id;        /* peer's instance id from the bootstrap event */
-    uint8_t own_svc_id;         /* our instance id from the bootstrap event */
 #endif
 
     /* Connection (NDP) state */

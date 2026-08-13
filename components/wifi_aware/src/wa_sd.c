@@ -138,13 +138,13 @@ typedef enum {
 } wa_role_t;
 
 /*
- * The NAN stack already tracks publish/subscribe level info: the own service
- * id and its peer records are retrievable by service name via
- * esp_wifi_nan_get_own_svc_info() / esp_wifi_nan_get_peer_records(). So this
- * context deliberately does NOT cache the publish/subscribe id or per-peer
- * datapath state; it only holds the application-level parameters that the
- * stack does not keep (security config, discovery callback, SRV host/port).
- * Each service is keyed by its DNS-SD service name (plus role/instance).
+ * Each context holds the application-level parameters the NAN stack does not
+ * keep (security config, discovery callback, SRV host/port) plus the driver's
+ * publish/subscribe instance id, captured when the service is created. That
+ * id — not the DNS-SD name — is the session's identity for event resolution
+ * and teardown: names are not unique across sessions (advertise + discover of
+ * the same service type, or two instances of one type, are legal), so
+ * resolving by name can select the wrong session.
  */
 typedef struct {
     bool in_use;
@@ -153,6 +153,7 @@ typedef struct {
     wa_dp_security_cfg_t security;  /* Datapath security parameters for this service */
 
     /* Service identity (used to resolve the service from a descriptor / event) */
+    uint8_t svc_id;                 /* Driver publish/subscribe instance id */
     char service_name[ESP_WIFI_MAX_SVC_NAME_LEN];      /* DNS-SD "_type._proto" */
     char instance_name[WA_INSTANCE_NAME_MAX_LEN + 1];  /* Advertise instance name */
 
@@ -266,37 +267,10 @@ static void wa_ctx_release(wa_service_ctx_t *ctx)
 static esp_err_t wa_service_stop(wa_service_ctx_t *ctx);
 
 /**
- * @brief Find an in-use service context by role and DNS-SD service name
- * @param role          Role to match (advertise/discover)
- * @param service_name  DNS-SD "_type._proto" string
- * @param instance_name Instance name to match (NULL to skip, e.g. for discover)
- * @return Matching context, or NULL
- */
-static wa_service_ctx_t *wa_ctx_find_by_name(wa_role_t role, const char *service_name,
-                                             const char *instance_name)
-{
-    for (int i = 0; i < ESP_WIFI_NAN_MAX_SVC_SUPPORTED; i++) {
-        wa_service_ctx_t *c = &s_ctx.services[i];
-        if (!c->in_use || c->role != role) {
-            continue;
-        }
-        if (strcmp(c->service_name, service_name) != 0) {
-            continue;
-        }
-        if (instance_name != NULL && strcmp(c->instance_name, instance_name) != 0) {
-            continue;
-        }
-        return c;
-    }
-    return NULL;
-}
-
-/**
  * @brief Resolve our service context for an incoming event's own NAN instance id
  *
- * Events carry the numeric publish/subscribe id; we translate it to the service
- * name via esp_wifi_nan_get_own_svc_info() (the stack owns the id<->name
- * mapping) and then match our context by name and role.
+ * Matches the driver publish/subscribe id captured at service creation; the
+ * role is a sanity filter (own instance ids share one namespace per device).
  *
  * @param svc_id Own publish/subscribe id from the event (0 never matches)
  * @param role   Expected role for this event
@@ -304,16 +278,20 @@ static wa_service_ctx_t *wa_ctx_find_by_name(wa_role_t role, const char *service
  */
 static wa_service_ctx_t *wa_ctx_resolve(uint8_t svc_id, wa_role_t role)
 {
+    wa_service_ctx_t *found = NULL;
     if (svc_id == 0) {
         return NULL;
     }
-    char svc_name[ESP_WIFI_MAX_SVC_NAME_LEN] = {0};
-    uint8_t id = svc_id;        /* search by id */
-    int num_peers = 0;
-    if (esp_wifi_nan_get_own_svc_info(&id, svc_name, &num_peers) != ESP_OK) {
-        return NULL;
+    portENTER_CRITICAL(&s_sess_lock);
+    for (int i = 0; i < ESP_WIFI_NAN_MAX_SVC_SUPPORTED; i++) {
+        wa_service_ctx_t *c = &s_ctx.services[i];
+        if (c->in_use && c->role == role && c->svc_id == svc_id) {
+            found = c;
+            break;
+        }
     }
-    return wa_ctx_find_by_name(role, svc_name, NULL);
+    portEXIT_CRITICAL(&s_sess_lock);
+    return found;
 }
 
 /**
@@ -594,6 +572,7 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
     /* Store IDs and flags */
     record->publish_id = publish_id;
     record->subscribe_id = subscribe_id;
+    record->own_svc_id = subscribe_id;
     record->ndpe_support = ndpe_support;
     record->srv_received = false;
     record->selected_method = selected_method;
@@ -979,6 +958,7 @@ static esp_err_t wa_sd_add_bare_peer(const uint8_t nmi[6], uint8_t publish_id,
 
     record->publish_id = publish_id;
     record->subscribe_id = subscribe_id;
+    record->own_svc_id = subscribe_id;
     record->ndpe_support = ndpe_support;
     record->selected_method = selected_method;
     record->mode = mode;
@@ -1117,6 +1097,16 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
     wifi_event_ndp_indication_t *evt = (wifi_event_ndp_indication_t *)event_data;
     ESP_LOGI(TAG, "NDP Indication: Peer "MACSTR" [NDP ID: %d, Service ID: %d]",
              MAC2STR(evt->peer_nmi), evt->ndp_id, evt->publish_id);
+
+    /* Seed (or refresh) the peer record while the event still carries our
+     * publish id — the confirm event does not, and advertise-stop frees its
+     * peers by matching own_svc_id. */
+    wa_peer_rec_t *rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
+    if (rec != NULL) {
+        rec->own_svc_id = evt->publish_id;
+    } else {
+        ESP_LOGW(TAG, "No peer slot for inbound NDP from "MACSTR, MAC2STR(evt->peer_nmi));
+    }
 
     /* Accept incoming datapath request */
     wifi_nan_datapath_resp_t ndp_resp = {0};
@@ -1661,6 +1651,7 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
         wa_api_unlock();
         return ESP_FAIL;
     }
+    ctx->svc_id = sub_id;
 
     if (out_session != NULL) {
         *out_session = wa_session_handle_of(ctx);
@@ -2089,6 +2080,7 @@ static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
         ESP_LOGE(TAG, "Failed to publish NAN service");
         return ESP_FAIL;
     }
+    ctx->svc_id = pub_id;
 
     ESP_LOGI(TAG, "NAN service published successfully (ID: %d, service: %s, port: %u, pairable: %d)",
              pub_id, ctx->service_name, ctx->port, ctx->pairing_mode_active);
@@ -2226,24 +2218,28 @@ static bool wa_any_session_active(void)
  */
 static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
 {
-    /* Resolve the own service id and peer count from the stack by service name.
-     * (The stack owns the publish/subscribe id and peer records, so we query
-     * rather than cache them.) */
-    uint8_t svc_id = 0;     /* 0 => search by name */
+    /* This session's driver service id, captured at publish/subscribe time.
+     * Query the stack by id for the live peer count; when the stack no longer
+     * knows the service, skip the driver-facing teardown but still run the
+     * component-side cleanup below (peers, slot, events). */
+    uint8_t svc_id = ctx->svc_id;
+    bool in_stack = false;
     int num_peers = 0;
     char svc_name[ESP_WIFI_MAX_SVC_NAME_LEN] = {0};
-    strncpy(svc_name, ctx->service_name, sizeof(svc_name) - 1);
+    esp_err_t ret = ESP_OK;
 
-    esp_err_t ret = esp_wifi_nan_get_own_svc_info(&svc_id, svc_name, &num_peers);
-    if (ret != ESP_OK || svc_id == 0) {
-        ESP_LOGD(TAG, "Own service '%s' not in the stack (already gone?)", ctx->service_name);
-        svc_id = 0;
-        ret = ESP_OK;
+    if (svc_id != 0) {
+        uint8_t id = svc_id;    /* search by id */
+        in_stack = (esp_wifi_nan_get_own_svc_info(&id, svc_name, &num_peers) == ESP_OK);
+    }
+    if (!in_stack) {
+        ESP_LOGD(TAG, "Own service '%s' (id=%u) not in the stack (already gone?)",
+                 ctx->service_name, svc_id);
     }
 
     /* Tear down any active datapaths: enumerate this service's peers and end
      * every peer that has an active NDP. */
-    if (svc_id != 0 && num_peers > 0) {
+    if (in_stack && num_peers > 0) {
         struct nan_peer_record *peers = calloc(num_peers, sizeof(*peers));
         if (peers != NULL) {
             int n = num_peers;
@@ -2270,7 +2266,7 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
     }
 
     /* Cancel the NAN publish/subscribe service */
-    if (svc_id != 0) {
+    if (in_stack) {
         ret = esp_wifi_nan_cancel_service(svc_id);
         if (ret != ESP_OK) {
             ESP_LOGW(TAG, "Failed to cancel NAN service id=%u: %s", svc_id, esp_err_to_name(ret));
@@ -2288,19 +2284,8 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
         wa_peer_handle_t handle = WA_PEER_NONE;
 
         wa_peer_lock();
-        if (rec->in_use && svc_id != 0) {
-            bool owned = false;
-            if (ctx->role == WA_ROLE_DISCOVER) {
-                owned = (rec->subscribe_id == svc_id);
-            }
-#if WA_PAIRING_SUPPORTED
-            else {
-                owned = (rec->own_svc_id == svc_id);
-            }
-#endif
-            if (owned) {
-                handle = wa_peer_handle(rec);
-            }
+        if (rec->in_use && svc_id != 0 && rec->own_svc_id == svc_id) {
+            handle = wa_peer_handle(rec);
         }
         wa_peer_unlock();
 
