@@ -45,7 +45,6 @@ extern "C" {
 #include "esp_err.h"
 #include "esp_idf_version.h"
 #include "esp_event.h"
-#include "esp_nan.h"
 #include "esp_netif_types.h"
 #include "lwip/inet.h"
 
@@ -102,6 +101,13 @@ extern "C" {
  *
  * Valid for one encounter (see the identity model in the file header). A
  * stale handle is safe to use: every API returns ESP_ERR_NOT_FOUND for it.
+ *
+ * @note Peer records are keyed by the peer's NAN management interface address:
+ *       one physical peer maps to one handle at a time. Engaging the same peer
+ *       through several concurrent sessions (e.g. two subscriptions both
+ *       matching it) is not supported yet — the sessions would share, and
+ *       overwrite, one record. Concurrent sessions engaging disjoint peers are
+ *       fully supported.
  */
 typedef uint32_t wa_peer_handle_t;
 #define WA_PEER_NONE    ((wa_peer_handle_t)0)   /**< Never a valid handle */
@@ -185,17 +191,26 @@ typedef struct {
 } wa_password_cfg_t;
 #endif /* WA_SECURE_NDP_SUPPORTED */
 
-#if WA_PAIRING_SUPPORTED
-/** @brief Pairing credential */
-typedef union {
-    uint32_t pincode;       /**< 6-digit PIN in range of NAN_PAIRING_PINCODE_MIN to NAN_PAIRING_PINCODE_MAX */
-} wa_pairing_cred_t;
-
+/**
+ * @brief Result of a pairing bootstrap exchange
+ *
+ * Defined in every build (WA_EVENT payloads have no config-dependent layout).
+ */
 typedef enum {
     WA_PAIRING_STATUS_ACCEPTED = 0,   /**< Bootstrapping request accepted */
     WA_PAIRING_STATUS_REJECTED = 1,   /**< Bootstrapping request rejected */
     WA_PAIRING_STATUS_COMEBACK = 2,   /**< Comeback - responder needs more time */
 } wa_pairing_status_t;
+
+#if WA_PAIRING_SUPPORTED
+/** Valid range for a pairing PIN (6-digit code, leading zeros allowed) */
+#define WA_PAIRING_PIN_MIN  0
+#define WA_PAIRING_PIN_MAX  999999
+
+/** @brief Pairing credential */
+typedef union {
+    uint32_t pincode;       /**< 6-digit PIN in range WA_PAIRING_PIN_MIN..WA_PAIRING_PIN_MAX */
+} wa_pairing_cred_t;
 
 /**
  * @brief PIN-code pairing security configuration
@@ -294,7 +309,7 @@ typedef struct {
 /** @brief Argument for WA_EVENT_BOOTSTRAP_COMPLETED */
 typedef struct {
     wa_peer_handle_t peer;      /**< Peer the bootstrap exchange ran with */
-    uint8_t status;             /**< wa_pairing_status_t of the exchange */
+    wa_pairing_status_t status; /**< Outcome of the exchange */
     uint8_t reason_code;        /**< Failure reason when rejected */
     wa_bootstrap_method_t method;   /**< Bootstrap method that was used */
 } wa_event_bootstrap_complete_t;

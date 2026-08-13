@@ -18,6 +18,17 @@
 /* This file is compiled only when CONFIG_ESP_WIFI_NAN_PAIRING is enabled
  * (gated in CMakeLists.txt), so no in-file feature guard is needed. */
 
+/* The public header defines its own pairing constants so applications never
+ * need the driver's private headers; keep them in lockstep here, where the
+ * private header is visible. */
+_Static_assert(WA_PAIRING_PIN_MIN == NAN_PAIRING_PINCODE_MIN &&
+               WA_PAIRING_PIN_MAX == NAN_PAIRING_PINCODE_MAX,
+               "WA_PAIRING_PIN_MIN/MAX must match the driver's PIN range");
+_Static_assert((int)WA_PAIRING_STATUS_ACCEPTED == (int)WIFI_NAN_PAIRING_STATUS_ACCEPTED &&
+               (int)WA_PAIRING_STATUS_REJECTED == (int)WIFI_NAN_PAIRING_STATUS_REJECTED &&
+               (int)WA_PAIRING_STATUS_COMEBACK == (int)WIFI_NAN_PAIRING_STATUS_COMEBACK,
+               "wa_pairing_status_t must mirror the driver's status values");
+
 static const char *TAG = "wa_pairing";
 
 wa_bootstrap_method_t wa_select_bootstrap_method(wa_security_mode_t mode,
@@ -336,7 +347,7 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
 
         wa_event_bootstrap_complete_t out = {0};
         out.peer = (rec != NULL) ? wa_peer_handle(rec) : WA_PEER_NONE;
-        out.status = evt->status;
+        out.status = (wa_pairing_status_t)evt->status;
         out.reason_code = evt->reason_code;
         /* The response carries the responder's matched method (display side) */
         out.method = (evt->methods & (WIFI_NAN_BOOTSTRAP_PIN_CODE_KEYPAD |

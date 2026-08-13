@@ -50,7 +50,7 @@ static void init_pairing_pin(void)
     s_pairing_pin = CONFIG_EXAMPLE_NAN_PAIRING_PIN;
 #else
     esp_fill_random(&s_pairing_pin, sizeof(s_pairing_pin));
-    s_pairing_pin %= (NAN_PAIRING_PINCODE_MAX + 1);
+    s_pairing_pin %= (WA_PAIRING_PIN_MAX + 1);
 #endif
     ESP_LOGI(TAG, "************************************************");
     ESP_LOGI(TAG, "*                                              *");
