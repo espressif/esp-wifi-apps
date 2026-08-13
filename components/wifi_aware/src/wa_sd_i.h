@@ -41,6 +41,12 @@ void wa_sd_unregister_nan_handlers(void);
 /* Called from wifi_aware_deinit() to free records and clear state in wa_sd */
 void wa_sd_cleanup_resources(void);
 
+/* The mutex serialising the session APIs (advertise/discover/stop), exported
+ * so wifi_aware_deinit() can hold it across teardown — otherwise a deinit
+ * could wipe session state while another task is inside wa_service_stop(). */
+void wa_sd_api_lock(void);
+void wa_sd_api_unlock(void);
+
 #if WA_PAIRING_SUPPORTED
 void wa_pairing_register_nan_callbacks(void);
 void wa_pairing_unregister_nan_callbacks(void);

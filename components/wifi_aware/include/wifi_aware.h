@@ -269,7 +269,10 @@ typedef struct {
 typedef struct {
     ip6_addr_t addr;            /**< Peer IPv6 link-local address */
     uint16_t port;              /**< Peer service port */
-    esp_netif_t *netif;         /**< NAN network interface */
+    esp_netif_t *netif;         /**< NAN network interface. Valid only until
+                                     wifi_aware_deinit(), which destroys the
+                                     interface (unless the application created
+                                     it before wifi_aware_init()) */
     uint8_t netif_index;        /**< lwIP netif index — use as sin6_scope_id */
 } wa_endpoint_t;
 

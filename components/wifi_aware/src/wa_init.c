@@ -18,6 +18,10 @@ static const char *TAG = "wifi_aware";
 const char *s_config_hostname = NULL;
 esp_netif_t *s_nan_netif = NULL;
 
+/* Whether wifi_aware_init() created s_nan_netif (vs. adopting one the
+ * application made): only a netif we created is ours to destroy. */
+static bool s_created_netif = false;
+
 /* Stop NAN the same way it was started (version-gated in both places) */
 static esp_err_t wa_nan_stop(void)
 {
@@ -74,7 +78,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #endif
 
     /* Reuse an existing NAN netif if the application already created one */
-    bool created_netif = false;
+    s_created_netif = false;
     s_nan_netif = esp_netif_get_handle_from_ifkey(WA_NETIF_KEY);
     if (s_nan_netif == NULL) {
         s_nan_netif = esp_netif_create_default_wifi_nan();
@@ -82,7 +86,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             ESP_LOGE(TAG, "Failed to create default WiFi NAN netif");
             return ESP_FAIL;
         }
-        created_netif = true;
+        s_created_netif = true;
     }
     /* With no external trigger, bring up NAN directly here */
     if (trigger == WA_TRIGGER_NONE) {
@@ -116,7 +120,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #endif
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to start NAN: %s", esp_err_to_name(ret));
-            if (created_netif) {
+            if (s_created_netif) {
                 esp_netif_destroy(s_nan_netif);
             }
             s_nan_netif = NULL;
@@ -135,7 +139,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
         /* Roll back: NAN is on the air but no handlers are registered — a
          * failed init must not leave the radio running or the netif behind. */
         wa_nan_stop();
-        if (created_netif) {
+        if (s_created_netif) {
             esp_netif_destroy(s_nan_netif);
         }
         s_nan_netif = NULL;
@@ -161,6 +165,11 @@ esp_err_t wifi_aware_deinit(void)
 {
     ESP_LOGI(TAG, "Deinitializing Wi-Fi Aware service");
 
+    /* Serialise against the session APIs: without this, the cleanup below
+     * could wipe session state while another task is inside a service call
+     * (e.g. a button task tearing down during a main-task connect). */
+    wa_sd_api_lock();
+
 #if WA_PAIRING_SUPPORTED
     wa_pairing_unregister_nan_callbacks();
 #endif
@@ -180,11 +189,19 @@ esp_err_t wifi_aware_deinit(void)
         ESP_LOGW(TAG, "Failed to stop NAN: %s", esp_err_to_name(ret));
     }
 
-    /* Destroy NAN netif */
+    /* Destroy the NAN netif — but only if this component created it; one the
+     * application made (and may still hold) is left in place. */
     if (s_nan_netif != NULL) {
-        esp_netif_destroy(s_nan_netif);
+        if (s_created_netif) {
+            esp_netif_destroy(s_nan_netif);
+        } else {
+            ESP_LOGD(TAG, "Leaving application-created NAN netif in place");
+        }
         s_nan_netif = NULL;
     }
+    s_created_netif = false;
+
+    wa_sd_api_unlock();
 
     ESP_LOGI(TAG, "Wi-Fi Aware service deinitialized successfully");
 

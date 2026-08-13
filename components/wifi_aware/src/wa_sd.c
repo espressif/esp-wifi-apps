@@ -204,6 +204,18 @@ static void wa_api_unlock(void)
     }
 }
 
+/* Deinit (wa_init.c) serialises against the session APIs with the same
+ * mutex, so a teardown can never wipe state under a running service call. */
+void wa_sd_api_lock(void)
+{
+    wa_api_lock();
+}
+
+void wa_sd_api_unlock(void)
+{
+    wa_api_unlock();
+}
+
 /* Session handles use the same generation scheme as peer handles:
  * handle = (gen << 8) | (slot + 1); stale handles fail lookup. */
 static wa_session_handle_t wa_session_handle_of(const wa_service_ctx_t *ctx)
