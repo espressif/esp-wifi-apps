@@ -1055,13 +1055,6 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     }
 
     /* Case 2: SSI with GSP sub-attributes - SRV record response (we are subscriber) */
-    /* Find PTR record for this peer */
-    wa_peer_rec_t *ptr_record = wa_peer_find_by_nmi(evt->peer_if_mac);
-    if (ptr_record == NULL) {
-        ESP_LOGD(TAG, "No PTR record found for peer "MACSTR", ignoring SRV response", MAC2STR(evt->peer_if_mac));
-        return;
-    }
-
     /* Parse SRV record (port) */
     uint16_t port = 0;
     esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port);
@@ -1070,11 +1063,24 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
         return;
     }
 
-    /* Store in PTR record */
-    ptr_record->port = port;
-    ptr_record->srv_received = true;
+    /* Store in this peer's record. Find and write in one critical section:
+     * the fields are read under the pool lock by app tasks, and a session
+     * stop can free the record at any point around this handler. */
+    bool stored = false;
+    wa_peer_lock();
+    wa_peer_rec_t *ptr_record = wa_peer_find_by_nmi(evt->peer_if_mac);
+    if (ptr_record != NULL) {
+        ptr_record->port = port;
+        ptr_record->srv_received = true;
+        stored = true;
+    }
+    wa_peer_unlock();
 
-    ESP_LOGI(TAG, "Received SRV record via Follow-up: port=%u", ptr_record->port);
+    if (!stored) {
+        ESP_LOGD(TAG, "No PTR record found for peer "MACSTR", ignoring SRV response", MAC2STR(evt->peer_if_mac));
+        return;
+    }
+    ESP_LOGI(TAG, "Received SRV record via Follow-up: port=%u", port);
 }
 
 /**
@@ -1215,6 +1221,20 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
     /* Resolve (or create — publisher side may not know this peer yet) the
      * record so the datapath event can carry a valid handle. */
     wa_peer_rec_t *found_record = wa_peer_upsert_by_nmi(evt->peer_nmi);
+    wa_peer_handle_t handle = WA_PEER_NONE;
+    if (found_record != NULL) {
+        wa_peer_lock();
+        handle = wa_peer_handle(found_record);
+        wa_peer_unlock();
+    }
+
+    /* Build the result (IPv6 address, SRV port) in locals; publication into
+     * the record happens under the pool lock below, so a wifi_aware_connect()
+     * or peer_get_info() reading concurrently can never see a torn value. */
+    ip6_addr_t addr = {0};
+    bool have_addr = false;
+    uint16_t new_port = 0;
+    bool have_port = false;
 
     if (evt->status == NDP_STATUS_ACCEPTED) {
         ESP_LOGI(TAG, "NDP Confirmed: Peer "MACSTR" [NDP ID: %d]",
@@ -1223,11 +1243,12 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
 
         if (found_record != NULL) {
 #if WA_NDPE_SUPPORT
-            /* Store IPv6 address from ipv6_identifier (only available with NDPE support) */
-            found_record->ipv6_addr.addr[0] = htonl(0xfe800000ul);
-            found_record->ipv6_addr.addr[1] = 0;
-            memcpy(&found_record->ipv6_addr.addr[2], &evt->ipv6_identifier, sizeof(evt->ipv6_identifier));
-            ESP_LOGI(TAG, "Stored IPv6 address: %s", inet6_ntoa(found_record->ipv6_addr));
+            /* IPv6 address from ipv6_identifier (only available with NDPE support) */
+            addr.addr[0] = htonl(0xfe800000ul);
+            addr.addr[1] = 0;
+            memcpy(&addr.addr[2], &evt->ipv6_identifier, sizeof(evt->ipv6_identifier));
+            have_addr = true;
+            ESP_LOGI(TAG, "Stored IPv6 address: %s", inet6_ntoa(addr));
 
             /* Check if SRV record was already received via Follow-up */
             if (found_record->srv_received) {
@@ -1235,18 +1256,13 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
                          found_record->port);
             } else if (evt->ssi_len > 0) {
                 /* Parse SRV/AAAA record from SSI */
-                uint16_t port = 0;
-
                 ESP_LOGD(TAG, "Parsing SRV record from NDP Confirm SSI:");
                 ESP_LOG_BUFFER_HEXDUMP(TAG, evt->ssi, evt->ssi_len, ESP_LOG_DEBUG);
 
-                esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port);
+                esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &new_port);
                 if (ret == ESP_OK) {
-                    found_record->port = port;
-                    found_record->srv_received = true;
-
-                    ESP_LOGI(TAG, "Stored SRV Record from NDP Confirm: port=%u",
-                             found_record->port);
+                    have_port = true;
+                    ESP_LOGI(TAG, "Stored SRV Record from NDP Confirm: port=%u", new_port);
                 } else {
                     ESP_LOGE(TAG, "Failed to parse SRV record: %s", esp_err_to_name(ret));
                 }
@@ -1258,8 +1274,9 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
 #else
             /* NDPE not supported: ipv6_identifier and ssi not available in NDP confirm event */
             /* Derive IPv6 link-local address from peer's NDI MAC address */
-            esp_wifi_nan_get_ipv6_linklocal_from_mac(&found_record->ipv6_addr, evt->peer_ndi);
-            ESP_LOGI(TAG, "Derived IPv6 address from peer NDI: %s", inet6_ntoa(found_record->ipv6_addr));
+            esp_wifi_nan_get_ipv6_linklocal_from_mac(&addr, evt->peer_ndi);
+            have_addr = true;
+            ESP_LOGI(TAG, "Derived IPv6 address from peer NDI: %s", inet6_ntoa(addr));
 
             /* SRV record should have been received via Follow-up */
             if (found_record->srv_received) {
@@ -1277,20 +1294,31 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
                  MAC2STR(evt->peer_ndi), evt->ndp_id);
     }
 
-    /* Wake a pending wifi_aware_connect() for THIS peer with the NDP result
-     * (the record's IPv6/port are fully populated here) and post the public
-     * datapath event with the peer handle. */
+    /* Publish the result into the record, wake a pending wifi_aware_connect()
+     * for THIS peer and post the public datapath event with the peer handle. */
     if (found_record != NULL) {
         bool accepted = (evt->status == NDP_STATUS_ACCEPTED);
-        bool outbound;
-        wa_peer_handle_t handle;
-        SemaphoreHandle_t sem;
-        ip6_addr_t peer_addr;
-        uint16_t peer_port;
+        bool outbound = false;
+        SemaphoreHandle_t sem = NULL;
+        ip6_addr_t peer_addr = {0};
+        uint16_t peer_port = 0;
 
         /* Result fields are read by a blocked wifi_aware_connect() on an app
-         * task; mutate them under the pool lock and give/post outside it. */
+         * task; mutate them under the pool lock and give/post outside it. The
+         * handle re-check guards against a concurrent session stop freeing
+         * (and a new peer re-claiming) the slot since the upsert above. */
         wa_peer_lock();
+        if (wa_peer_lookup(handle) != found_record) {
+            wa_peer_unlock();
+            return;
+        }
+        if (have_addr) {
+            found_record->ipv6_addr = addr;
+        }
+        if (have_port) {
+            found_record->port = new_port;
+            found_record->srv_received = true;
+        }
         outbound = found_record->connect_pending;
         found_record->connect_pending = false;
         /* Keep the NDP id only for a live datapath: a stale id from a rejected
@@ -1299,7 +1327,6 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         found_record->ndp_id = accepted ? evt->ndp_id : 0;
         found_record->connected = accepted;
         found_record->connect_status = evt->status;
-        handle = wa_peer_handle(found_record);
         sem = found_record->connect_sem;
         peer_addr = found_record->ipv6_addr;
         peer_port = found_record->port;
