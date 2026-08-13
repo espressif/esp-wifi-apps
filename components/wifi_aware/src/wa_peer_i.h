@@ -71,6 +71,9 @@ typedef struct wa_peer_rec {
     /* Discovery attributes (source of wa_peer_info_t snapshots) */
     char instance_name[WA_INSTANCE_NAME_MAX_LEN + 1];
     char service_name[32];
+    char hostname[64];          /* Peer SRV target hostname when its record carried
+                                 * one. Internal bookkeeping only — deliberately
+                                 * NOT exposed through wa_peer_info_t. */
     wa_pairing_info_t pairing_info;
     wa_security_mode_t mode;
     wa_bootstrap_method_t selected_method;

@@ -607,16 +607,22 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
 }
 
 /**
- * @brief Parse SSI for the SRV record (transport port) from an NDP confirm
- *        or Follow-up response
+ * @brief Parse SSI for the SRV record (transport port, optional hostname)
+ *        from an NDP confirm or Follow-up response
  *
  * @param ssi Service Specific Info buffer
  * @param ssi_len Length of SSI buffer
  * @param port_out Output pointer to store port number
+ * @param hostname_out Output buffer for the SRV target hostname; left empty
+ *                     when the record carries none (our own publishers stopped
+ *                     sending it — Apple guideline — but older/foreign peers
+ *                     may still include it)
+ * @param hostname_len Size of hostname_out
  * @return ESP_OK on success, error code otherwise
  */
 static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
-                                        uint16_t *port_out)
+                                        uint16_t *port_out,
+                                        char *hostname_out, size_t hostname_len)
 {
     if (ssi == NULL || ssi_len == 0) {
         ESP_LOGE(TAG, "Invalid SSI data");
@@ -624,6 +630,7 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
     }
 
     if (port_out) *port_out = 0;
+    if (hostname_out && hostname_len > 0) hostname_out[0] = '\0';
 
     /* Skip the wifi_nan_wfa_ssi_t header (OUI + proto) */
     uint16_t offset = sizeof(wifi_nan_wfa_ssi_t);
@@ -652,6 +659,13 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
                 *port_out = value[0] | (value[1] << 8);
                 port_found = true;
                 ESP_LOGI(TAG, "Found Transport Port: %u", *port_out);
+            }
+        } else if (sub_attr_id == GSP_SUBATTR_INSTANCE_NAME) {
+            if (hostname_out && hostname_len > 0) {
+                size_t copy_len = (value_len < hostname_len - 1) ? value_len : (hostname_len - 1);
+                memcpy(hostname_out, value, copy_len);
+                hostname_out[copy_len] = '\0';
+                ESP_LOGI(TAG, "Found Hostname: %s", hostname_out);
             }
         } else {
             ESP_LOGD(TAG, "Skipping sub-attribute ID 0x%02X (len=%u)", sub_attr_id, value_len);
@@ -917,17 +931,11 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
     }
 
     /*
-     * If publisher doesn't support NDPE, send Follow-up with empty GSP to request SRV record.
-     *
-     * Skipped in Android compat mode: follow-up exchanges are unreliable against
-     * Android peers, so the datapath is initiated directly after discovery and
-     * the SRV record (transport port) is taken from the NDP confirm SSI instead.
+     * If publisher doesn't support NDPE, send Follow-up with empty GSP to
+     * request the SRV record. This runs in Android compat mode too: NDPE-less
+     * Android peers have no other way to convey the transport port (an
+     * NDPE-capable peer delivers it in the NDP-confirm SSI instead).
      */
-    if (WA_ANDROID_COMPAT) {
-        ESP_LOGI(TAG, "Android compat mode: skipping SRV Follow-up, proceeding directly to NDP");
-        return;
-    }
-
     if (!ndpe_support) {
         ESP_LOGI(TAG, "Publisher doesn't support NDPE, sending Follow-up to request SRV record");
 
@@ -1067,9 +1075,11 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     }
 
     /* Case 2: SSI with GSP sub-attributes - SRV record response (we are subscriber) */
-    /* Parse SRV record (port) */
+    /* Parse SRV record (port, optional hostname) */
     uint16_t port = 0;
-    esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port);
+    char hostname[64] = {0};
+    esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &port,
+                                           hostname, sizeof(hostname));
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to parse SRV record from follow-up: %s", esp_err_to_name(ret));
         return;
@@ -1084,6 +1094,10 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     if (ptr_record != NULL) {
         ptr_record->port = port;
         ptr_record->srv_received = true;
+        if (hostname[0] != '\0') {
+            strncpy(ptr_record->hostname, hostname, sizeof(ptr_record->hostname) - 1);
+            ptr_record->hostname[sizeof(ptr_record->hostname) - 1] = '\0';
+        }
         stored = true;
     }
     wa_peer_unlock();
@@ -1247,6 +1261,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
     bool have_addr = false;
     uint16_t new_port = 0;
     bool have_port = false;
+    char new_hostname[64] = {0};
 
     if (evt->status == NDP_STATUS_ACCEPTED) {
         ESP_LOGI(TAG, "NDP Confirmed: Peer "MACSTR" [NDP ID: %d]",
@@ -1271,7 +1286,8 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
                 ESP_LOGD(TAG, "Parsing SRV record from NDP Confirm SSI:");
                 ESP_LOG_BUFFER_HEXDUMP(TAG, evt->ssi, evt->ssi_len, ESP_LOG_DEBUG);
 
-                esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &new_port);
+                esp_err_t ret = parse_ssi_for_srv_aaaa(evt->ssi, evt->ssi_len, &new_port,
+                                                       new_hostname, sizeof(new_hostname));
                 if (ret == ESP_OK) {
                     have_port = true;
                     ESP_LOGI(TAG, "Stored SRV Record from NDP Confirm: port=%u", new_port);
@@ -1330,6 +1346,10 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         if (have_port) {
             found_record->port = new_port;
             found_record->srv_received = true;
+        }
+        if (new_hostname[0] != '\0') {
+            strncpy(found_record->hostname, new_hostname, sizeof(found_record->hostname) - 1);
+            found_record->hostname[sizeof(found_record->hostname) - 1] = '\0';
         }
         outbound = found_record->connect_pending;
         found_record->connect_pending = false;
