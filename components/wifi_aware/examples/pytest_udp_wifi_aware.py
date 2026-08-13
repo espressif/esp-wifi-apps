@@ -37,8 +37,8 @@ def test_udp_wifi_aware(dut: Tuple[IdfDut, IdfDut]) -> None:
     server.expect(r'Socket bound, port (\d+)', timeout=30)
 
     # 2. Client discovers, pairs, and resolves the service.
-    client.expect('Service discovery completed', timeout=60)
-    client.expect('Datapath ready', timeout=60)
+    client.expect('Service matched, ready to resolve', timeout=60)
+    client.expect('Datapath established, peer service port', timeout=60)
     client.expect('Socket created, sending to', timeout=30)
     client.expect('Message sent', timeout=30)
 
