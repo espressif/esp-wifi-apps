@@ -1314,7 +1314,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
             out.peer = handle;
             wa_fill_endpoint(&peer_addr, peer_port, &out.endpoint);
             out.inbound = !outbound;
-            esp_event_post(WA_EVENT, WA_EVENT_DATAPATH_CONNECTED, &out, sizeof(out), portMAX_DELAY);
+            wa_post_event(WA_EVENT_DATAPATH_CONNECTED, &out, sizeof(out));
         } else if (outbound) {
             /* The datapath we requested was rejected: complete the async
              * contract (wifi_aware_connect_async() documents rejection as
@@ -1322,7 +1322,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
             wa_event_datapath_disconnected_t out = {0};
             out.peer = handle;
             out.reason = evt->status;
-            esp_event_post(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED, &out, sizeof(out), portMAX_DELAY);
+            wa_post_event(WA_EVENT_DATAPATH_DISCONNECTED, &out, sizeof(out));
         }
     }
 }
@@ -1359,7 +1359,7 @@ static void nan_ndp_terminated_event_handler(void *arg, esp_event_base_t event_b
             wa_event_datapath_disconnected_t out = {0};
             out.peer = handle;
             out.reason = evt->reason;
-            esp_event_post(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED, &out, sizeof(out), portMAX_DELAY);
+            wa_post_event(WA_EVENT_DATAPATH_DISCONNECTED, &out, sizeof(out));
             break;
         }
     }
@@ -2184,9 +2184,10 @@ bool wa_sd_advertise_pairable(uint8_t own_svc_id)
 }
 #endif
 
-/* Posts issued from stop paths run while holding the API mutex: bounded wait
- * so a full event queue cannot wedge them. */
-static void wa_post_event(int32_t id, const void *data, size_t size)
+/* The single WA_EVENT post point (see wa_peer_i.h): bounded wait so a full
+ * default-loop queue degrades to a dropped notification, never a wedged
+ * poster — the handler paths post from the loop's own task. */
+void wa_post_event(int32_t id, const void *data, size_t size)
 {
     if (esp_event_post(WA_EVENT, id, (void *)data, size, pdMS_TO_TICKS(2000)) != ESP_OK) {
         ESP_LOGW(TAG, "Dropped WA_EVENT %d (event queue full)", (int)id);

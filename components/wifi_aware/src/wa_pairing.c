@@ -321,7 +321,7 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
         ind.method = (evt->methods & WIFI_NAN_BOOTSTRAP_PIN_CODE_KEYPAD)
                          ? WA_BOOTSTRAP_PINCODE : WA_BOOTSTRAP_NONE;
 
-        esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_INDICATION, &ind, sizeof(ind), portMAX_DELAY);
+        wa_post_event(WA_EVENT_BOOTSTRAP_INDICATION, &ind, sizeof(ind));
         return;
     }
 
@@ -360,7 +360,7 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
             wa_peer_unlock();
         }
 
-        esp_event_post(WA_EVENT, WA_EVENT_BOOTSTRAP_COMPLETED, &out, sizeof(out), portMAX_DELAY);
+        wa_post_event(WA_EVENT_BOOTSTRAP_COMPLETED, &out, sizeof(out));
     }
 }
 
@@ -415,7 +415,7 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     out.peer = wa_peer_handle(rec);
     out.status = evt->status;
     out.reason_code = evt->reason_code;
-    esp_event_post(WA_EVENT, WA_EVENT_PAIRING_CONFIRMED, &out, sizeof(out), portMAX_DELAY);
+    wa_post_event(WA_EVENT_PAIRING_CONFIRMED, &out, sizeof(out));
 }
 
 void wa_pairing_register_nan_callbacks(void)

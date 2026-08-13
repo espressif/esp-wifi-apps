@@ -130,3 +130,9 @@ void wa_peer_pool_reset(void);
 
 /* Iterate in-use records: start with idx = 0; returns NULL at the end. */
 wa_peer_rec_t *wa_peer_iter(int *idx);
+
+/* Bounded WA_EVENT post (defined in wa_sd.c): 2 s timeout, drops with a log
+ * on a full queue. WA_EVENT targets the default event loop, and most posts
+ * are issued from that same loop's task (NAN handler paths) — an unbounded
+ * post there deadlocks the loop when the queue is full. Always use this. */
+void wa_post_event(int32_t id, const void *data, size_t size);

@@ -142,7 +142,7 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
         ESP_LOGW(TAG, "Peer pool full: evicted oldest idle peer (handle 0x%08lx)",
                  (unsigned long)evicted);
         wa_event_peer_lost_t lost = { .peer = evicted };
-        esp_event_post(WA_EVENT, WA_EVENT_PEER_LOST, &lost, sizeof(lost), portMAX_DELAY);
+        wa_post_event(WA_EVENT_PEER_LOST, &lost, sizeof(lost));
     }
 
     ESP_LOGD(TAG, "New peer record "MACSTR" (handle 0x%08lx)",
