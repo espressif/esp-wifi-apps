@@ -1043,7 +1043,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
             return;
         }
 
-        ESP_LOGI(TAG, "SRV query received (empty GSP), responding with SRV record (service=%s, port=%u)",
+        ESP_LOGI(TAG, "SRV query received (empty GSP), responding with SRV record (host=%s, port=%u)",
                  pub_info->hostname, pub_info->port);
 
         /* Create and send SRV record */
@@ -1191,7 +1191,7 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to respond to NDP request: %s", esp_err_to_name(ret));
         } else {
-            ESP_LOGI(TAG, "Accepted NDP from ESP peer "MACSTR" with SRV record (service=%s, port=%u)",
+            ESP_LOGI(TAG, "Accepted NDP from NDPE peer "MACSTR" with SRV record (service=%s, port=%u)",
                      MAC2STR(evt->peer_nmi), pub_info->service_name, port);
         }
         return;

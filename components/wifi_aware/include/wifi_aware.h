@@ -268,7 +268,12 @@ typedef struct {
  */
 typedef struct {
     ip6_addr_t addr;            /**< Peer IPv6 link-local address */
-    uint16_t port;              /**< Peer service port */
+    uint16_t port;              /**< Peer service port; 0 when the peer conveyed none.
+                                     Inbound datapaths never carry one (no SRV record
+                                     flows publisher-ward); outbound, a foreign peer
+                                     may omit it from both the SRV follow-up and the
+                                     NDP-response SSI — the datapath is still usable
+                                     if the port is known out of band. */
     esp_netif_t *netif;         /**< NAN network interface. Valid only until
                                      wifi_aware_deinit(), which destroys the
                                      interface (unless the application created
@@ -576,7 +581,11 @@ esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer);
  *                        ESP-IDF without CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
  *                        an additional wait (up to 5 s) for the NAN IPv6
  *                        link-local may follow a successful confirm.
- * @param[out] out        Resolved endpoint (can be NULL)
+ * @param[out] out        Resolved endpoint (can be NULL). A successful return
+ *                        with out->port == 0 means the datapath is up but the
+ *                        peer never conveyed a service port (see
+ *                        wa_endpoint_t::port); treat it as an error unless the
+ *                        port is known out of band.
  * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,
  *         ESP_ERR_TIMEOUT if the datapath did not come up in time,
  *         ESP_FAIL if the peer rejected the datapath request

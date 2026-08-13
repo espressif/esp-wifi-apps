@@ -322,6 +322,15 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
         ESP_LOGE(TAG, "Failed to resolve service: %s", esp_err_to_name(ret));
         return ret;
     }
+    if (ep.port == 0) {
+        /* Datapath is up but the peer never conveyed its service port (no SRV
+         * follow-up, no port in the NDP-response SSI). This example has no
+         * out-of-band port knowledge, so treat it as a failure rather than
+         * sending datagrams to port 0. */
+        ESP_LOGE(TAG, "Peer conveyed no service port; disconnecting");
+        wifi_aware_disconnect(s_peer);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
     ESP_LOGI(TAG, "Datapath established, peer service port %u", ep.port);
 
     if (out_addr != NULL) {
