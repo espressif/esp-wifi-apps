@@ -18,6 +18,16 @@ static const char *TAG = "wifi_aware";
 const char *s_config_hostname = NULL;
 esp_netif_t *s_nan_netif = NULL;
 
+/* Stop NAN the same way it was started (version-gated in both places) */
+static esp_err_t wa_nan_stop(void)
+{
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
+    return esp_wifi_nan_stop();
+#else
+    return esp_wifi_nan_sync_stop();
+#endif
+}
+
 esp_err_t wifi_aware_init(const wa_init_config_t *config)
 {
     wa_trigger_t trigger = WA_TRIGGER_NONE;
@@ -64,6 +74,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #endif
 
     /* Reuse an existing NAN netif if the application already created one */
+    bool created_netif = false;
     s_nan_netif = esp_netif_get_handle_from_ifkey(WA_NETIF_KEY);
     if (s_nan_netif == NULL) {
         s_nan_netif = esp_netif_create_default_wifi_nan();
@@ -71,6 +82,7 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             ESP_LOGE(TAG, "Failed to create default WiFi NAN netif");
             return ESP_FAIL;
         }
+        created_netif = true;
     }
     /* With no external trigger, bring up NAN directly here */
     if (trigger == WA_TRIGGER_NONE) {
@@ -104,6 +116,10 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #endif
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to start NAN: %s", esp_err_to_name(ret));
+            if (created_netif) {
+                esp_netif_destroy(s_nan_netif);
+            }
+            s_nan_netif = NULL;
             return ret;
         }
     }
@@ -116,6 +132,13 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
     esp_err_t compat_ret = esp_nan_set_compatibility_mode_internal(nan_compat);
     if (compat_ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to set compatibility mode %d: %s", nan_compat, esp_err_to_name(compat_ret));
+        /* Roll back: NAN is on the air but no handlers are registered — a
+         * failed init must not leave the radio running or the netif behind. */
+        wa_nan_stop();
+        if (created_netif) {
+            esp_netif_destroy(s_nan_netif);
+        }
+        s_nan_netif = NULL;
         return compat_ret;
     }
     ESP_LOGI(TAG, "Compatibility mode set: %d", nan_compat);
@@ -147,16 +170,12 @@ esp_err_t wifi_aware_deinit(void)
     wa_sd_cleanup_resources();
 
     /* Stop NAN according to mode used at init */
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
-    esp_err_t ret = esp_wifi_nan_stop();
-#else
-    esp_err_t ret = esp_wifi_nan_sync_stop();
+    esp_err_t ret = wa_nan_stop();
 #if 0 /* USD stop path — disabled for now */
 #ifdef CONFIG_ESP_WIFI_NAN_USD_ENABLE
     ret = esp_wifi_nan_usd_stop();
 #endif
 #endif /* USD disabled */
-#endif
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to stop NAN: %s", esp_err_to_name(ret));
     }
