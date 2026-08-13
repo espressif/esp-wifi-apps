@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -39,7 +39,7 @@ wa_peer_handle_t wa_peer_handle(const wa_peer_rec_t *rec)
         return WA_PEER_NONE;
     }
     uint32_t slot = (uint32_t)(rec - s_peers);
-    return (rec->gen << 8) | (slot + 1);
+    return ((rec->gen & WA_HANDLE_GEN_MASK) << 8) | (slot + 1);
 }
 
 wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle)
@@ -50,7 +50,7 @@ wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle)
         return NULL;
     }
     wa_peer_rec_t *rec = &s_peers[slot - 1];
-    if (!rec->in_use || rec->gen != gen) {
+    if (!rec->in_use || (rec->gen & WA_HANDLE_GEN_MASK) != gen) {
         return NULL;    /* freed, or slot reused for a newer peer */
     }
     return rec;

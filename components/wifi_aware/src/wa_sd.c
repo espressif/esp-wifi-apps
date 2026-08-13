@@ -212,7 +212,7 @@ static wa_session_handle_t wa_session_handle_of(const wa_service_ctx_t *ctx)
         return WA_SESSION_NONE;
     }
     uint32_t slot = (uint32_t)(ctx - s_ctx.services);
-    return (ctx->gen << 8) | (slot + 1);
+    return ((ctx->gen & WA_HANDLE_GEN_MASK) << 8) | (slot + 1);
 }
 
 static wa_service_ctx_t *wa_session_lookup(wa_session_handle_t handle)
@@ -223,7 +223,7 @@ static wa_service_ctx_t *wa_session_lookup(wa_session_handle_t handle)
         return NULL;
     }
     wa_service_ctx_t *ctx = &s_ctx.services[slot - 1];
-    if (!ctx->in_use || ctx->gen != gen) {
+    if (!ctx->in_use || (ctx->gen & WA_HANDLE_GEN_MASK) != gen) {
         return NULL;
     }
     return ctx;

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -9,6 +9,9 @@
  * generation-validated handle: handle = (gen << 8) | (slot + 1). Allocating
  * a slot bumps its generation, so a stale handle never aliases a newer
  * peer — lookup simply fails. Handle 0 (WA_PEER_NONE) is never valid.
+ * Only the low 24 bits of the generation fit the handle, so both encode and
+ * compare go through WA_HANDLE_GEN_MASK — a counter passing 2^24 wraps
+ * instead of invalidating its slot forever.
  *
  * All records are deduplicated by NMI through wa_peer_upsert_by_nmi(), the
  * single allocation entry point for the service-match, bootstrap-indication,
@@ -34,11 +37,12 @@
 /* Documented public length limit (see wa_publish_cfg_t::instance_name) */
 #define WA_INSTANCE_NAME_MAX_LEN    63
 
-#ifdef CONFIG_WA_MAX_PEERS
-#define WA_MAX_PEERS CONFIG_WA_MAX_PEERS
-#else
-#define WA_MAX_PEERS 8
-#endif
+#define WA_MAX_PEERS CONFIG_WIFI_AWARE_MAX_PEERS
+_Static_assert(WA_MAX_PEERS <= 255, "slot + 1 must fit the handle's 8-bit slot field");
+
+/* Generation bits that fit a handle (peer and session handles share the
+ * (gen << 8) | (slot + 1) layout). Apply when encoding AND comparing. */
+#define WA_HANDLE_GEN_MASK 0x00FFFFFFu
 
 #if WA_PAIRING_SUPPORTED
 /* Per-peer pairing progress */

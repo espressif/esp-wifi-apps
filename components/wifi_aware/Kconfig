@@ -21,6 +21,19 @@ menu "Wi-Fi Aware Configuration"
             bool "Android"
     endchoice
 
+    config WIFI_AWARE_MAX_PEERS
+        int "Maximum concurrent peer records"
+        range 1 255
+        default 8
+        help
+            Size of the fixed peer-record pool behind wa_peer_handle_t. Every
+            discovered or connected peer occupies one slot; when the pool is
+            full, the oldest idle peer (no datapath, no pairing in flight) is
+            evicted with WA_EVENT_PEER_LOST. Raise this if peers discovered
+            early must stay valid while many others come and go — NAN peers
+            rotate their MAC, so one physical device can occupy several slots
+            over time.
+
     config WIFI_AWARE_STATIC_ND6
         bool
         default y
