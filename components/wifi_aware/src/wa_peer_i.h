@@ -143,9 +143,10 @@ void wa_peer_fill_info(const wa_peer_rec_t *rec, wa_peer_info_t *out);
 /* Freeing. Posts no events itself — callers decide about WA_EVENT_PEER_LOST. */
 void wa_peer_free(wa_peer_rec_t *rec);
 
-/* Free only if `handle` still names this record (checked in the same critical
- * section that frees), so a caller that decided to free based on an earlier
- * locked inspection cannot free a slot that was re-generationed in between.
+/* Free the record, but only if `handle` still refers to it — checked inside
+ * the same critical section that does the free. This protects callers that
+ * decided to free based on an earlier look at the record: if the slot was
+ * freed and given to a new peer in the meantime, nothing happens.
  * Returns false when the record was already gone. */
 bool wa_peer_free_matching(wa_peer_rec_t *rec, wa_peer_handle_t handle);
 void wa_peer_pool_reset(void);

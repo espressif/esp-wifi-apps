@@ -538,8 +538,8 @@ esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_
 /**
  * @brief Set the pairing credential for a peer and start the PASN responder
  *
- * Nothing is transmitted by this call: it arms the credential the peer must
- * match in the PASN exchange it is about to initiate. Call from the
+ * Nothing is transmitted by this call: it only stores the credential the
+ * peer must match in the PASN exchange it is about to start. Call from the
  * WA_EVENT_BOOTSTRAP_INDICATION handler after
  * wifi_aware_pairing_bootstrap_response(peer, true). Completion is signalled
  * by WA_EVENT_PAIRING_CONFIRMED.

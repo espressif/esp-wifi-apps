@@ -130,9 +130,10 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 
 
 #if WA_COMPAT_MODE_SUPPORTED
-    /* Set after NAN start: the driver reinitialises its NAN param block on
-     * start, which would wipe a mode set earlier. Publish/subscribe haven't
-     * begun yet, so the first SDFs still pick up the right framing. */
+    /* This must happen after NAN start: starting NAN resets the driver's
+     * parameter block, which would erase a mode set any earlier. And it must
+     * happen before the first publish/subscribe, so every frame goes out
+     * with the compatibility mode already applied. */
     esp_err_t compat_ret = esp_nan_set_compatibility_mode_internal(nan_compat);
     if (compat_ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to set compatibility mode %d: %s", nan_compat, esp_err_to_name(compat_ret));

@@ -186,8 +186,10 @@ static portMUX_TYPE s_sess_lock = portMUX_INITIALIZER_UNLOCKED;
 
 /* Serializes the session-mutating APIs (advertise/discover/stop) so two
  * stops, or a stop and a new session claiming the same slot, can never
- * interleave. Created on first handler registration, never deleted (same
- * slot-lifetime rationale as wa_peer_rec_t::connect_sem). */
+ * interleave. Created on first handler registration and never deleted —
+ * a task could still be blocked on it, and deleting a semaphore under a
+ * waiter is use-after-free (same reason wa_peer_rec_t::connect_sem lives
+ * forever). */
 static SemaphoreHandle_t s_api_mutex = NULL;
 
 static void wa_api_lock(void)
@@ -874,10 +876,11 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
         }
         matched = new_record;
     } else {
-        /* SSI-less match — normal for Apple-style publishers outside their
-         * pairing window (no device info on the air) and for already-paired
-         * rematches after a subscribe restart. Seed a bare peer record so
-         * pairing/verify/NDP work; names stay empty. */
+        /* Match without any SSI. This is normal: Apple-style publishers send
+         * no device info outside their pairing window, and an already-paired
+         * peer rematched after a subscribe restart sends none either. Create
+         * a minimal peer record anyway — pairing, verify and NDP all work
+         * without the names; the name fields just stay empty. */
         bool already_paired = false;
 #if WA_PAIRING_SUPPORTED
         already_paired = evt->already_paired;
@@ -1255,9 +1258,10 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
     }
     wa_peer_unlock();
 
-    /* Build the result (IPv6 address, SRV port) in locals; publication into
-     * the record happens under the pool lock below, so a wifi_aware_connect()
-     * or peer_get_info() reading concurrently can never see a torn value. */
+    /* Work out the results (IPv6 address, SRV port) in local variables first;
+     * they are copied into the record under the pool lock further down. That
+     * way a wifi_aware_connect() or peer_get_info() reading the record at the
+     * same time can never see a half-written value. */
     ip6_addr_t addr = {0};
     bool have_addr = false;
     uint16_t new_port = 0;
@@ -1340,10 +1344,11 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         ip6_addr_t peer_addr = {0};
         uint16_t peer_port = 0;
 
-        /* Result fields are read by a blocked wifi_aware_connect() on an app
-         * task; mutate them under the pool lock and give/post outside it. The
-         * handle re-check guards against a concurrent session stop freeing
-         * (and a new peer re-claiming) the slot since the upsert above. */
+        /* A blocked wifi_aware_connect() on an app task reads these result
+         * fields, so write them under the pool lock (semaphore give and event
+         * post happen outside it). The lookup re-check covers the gap since
+         * we resolved the record above: a session stop may have freed it and
+         * a new peer may already own the slot. */
         wa_peer_lock();
         if (wa_peer_lookup(handle) != found_record) {
             wa_peer_unlock();
@@ -1362,9 +1367,11 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
         }
         outbound = found_record->connect_pending;
         found_record->connect_pending = false;
-        /* Keep the NDP id only for a live datapath: a stale id from a rejected
-         * request would pin the pool slot (eviction treats ndp_id != 0 as
-         * busy) and could match a reused driver id in the terminated handler. */
+        /* Store the NDP id only when the datapath actually came up. Keeping
+         * the id of a rejected request would have two bad effects: the record
+         * would count as busy forever (ndp_id != 0 blocks eviction), and if
+         * the driver later reuses that id for another datapath, the
+         * terminated handler would match the wrong record. */
         found_record->ndp_id = accepted ? evt->ndp_id : 0;
         found_record->connected = accepted;
         found_record->connect_status = evt->status;
@@ -1739,9 +1746,10 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
     return ESP_OK;
 }
 
-/* Common: send the NDP request for a peer and mark it outbound-pending.
- * @p peer re-validates @p rec around the driver call: the record can be freed
- * and its slot re-generationed by a concurrent stop/eviction at any point. */
+/* Send the NDP request for a peer and mark it outbound-pending. The record
+ * can be freed (and its slot given to a new peer) by a concurrent stop or
+ * eviction at any moment, so @p rec is checked against @p peer again on both
+ * sides of the driver call. */
 static esp_err_t wa_send_ndp_request(wa_peer_rec_t *rec, wa_peer_handle_t peer)
 {
     wifi_nan_datapath_req_t ndp_req = {0};
@@ -1772,9 +1780,10 @@ static esp_err_t wa_send_ndp_request(wa_peer_rec_t *rec, wa_peer_handle_t peer)
         ESP_LOGE(TAG, "Failed to send NDP request: ndp_id=%d", ndp_id);
         return ESP_FAIL;
     }
-    /* The NDP-confirm event often lands before this call returns; when it has
-     * (connect_pending already cleared), the handler owns ndp_id — a rejected
-     * confirm cleared it and this store must not resurrect the stale id. */
+    /* The NDP-confirm event often arrives before this call even returns. If
+     * it already has (connect_pending cleared), the confirm handler has set
+     * ndp_id to its final value — possibly 0 for a rejected request — and we
+     * must not overwrite that with the now-outdated id from the request. */
     if (valid && rec->connect_pending) {
         rec->ndp_id = (uint8_t)ndp_id;
     }
@@ -1843,9 +1852,10 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
         TickType_t remain = ((int32_t)(deadline - now) > 0) ? (deadline - now) : 0;
         if (xSemaphoreTake(rec->connect_sem, remain) != pdTRUE) {
             ESP_LOGW(TAG, "Timeout waiting for datapath confirm");
-            /* No confirm arrived: drop the request-time NDP id so the
-             * abandoned attempt doesn't pin the slot as busy or shadow a
-             * reused driver id. */
+            /* No confirm ever arrived. Clear the id we stored when sending
+             * the request: otherwise this abandoned attempt would keep the
+             * record marked busy forever, and if the driver reuses the id
+             * later, the terminated handler could match this stale record. */
             wa_peer_lock();
             if (wa_peer_lookup(peer) == rec) {
                 rec->connect_pending = false;
@@ -2342,12 +2352,12 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
         }
     }
 
-    /* Free the peer records this session owns, announcing each invalidated
-     * handle: a discover session owns the peers its subscribe collected; an
-     * advertise session owns the responder-side peers created for pairing.
-     * Inspect under the pool lock and free through the handle-validated
-     * wa_peer_free_matching(): the event task can evict and re-use a slot
-     * between the inspection and the free. */
+    /* Free the peer records this session owns and post WA_EVENT_PEER_LOST
+     * for each, so applications know those handles are now invalid. The
+     * check and the free are two steps, and the event task can evict a
+     * record and give its slot to a new peer in between — which is why the
+     * free goes through wa_peer_free_matching(): it frees only if the handle
+     * still refers to the same record. */
     int it = 0;
     for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {
         wa_peer_handle_t handle = WA_PEER_NONE;
@@ -2369,11 +2379,12 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
     wa_ctx_release(ctx);
     wa_post_event(WA_EVENT_SESSION_STOPPED, &stopped, sizeof(stopped));
 
-    /* With no session left, remaining peer records (e.g. inbound-NDP seeds)
-     * are orphans: free them so their handles die with an event instead of
-     * lingering until deinit. Never sweep a peer with a live datapath or an
-     * exchange in flight — such handles die later via disconnect/eviction/
-     * deinit. */
+    /* If that was the last session, the records still left in the pool
+     * belong to no one (for example peers created by an inbound NDP): free
+     * them now, with a WA_EVENT_PEER_LOST each, rather than letting them sit
+     * until deinit. Records with a live datapath or a pairing exchange in
+     * progress are left alone — those end through disconnect, eviction or
+     * deinit later. */
     if (!wa_any_session_active()) {
         it = 0;
         for (wa_peer_rec_t *rec = wa_peer_iter(&it); rec != NULL; rec = wa_peer_iter(&it)) {

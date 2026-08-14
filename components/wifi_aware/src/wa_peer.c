@@ -174,7 +174,9 @@ wa_peer_rec_t *wa_peer_upsert(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN])
         return NULL;
     }
 
-    /* Slot-lifetime state survives the reset */
+    /* Wipe the slot for its new occupant, but keep what must outlive any
+     * single peer: the generation counter (stale-handle detection) and the
+     * connect semaphore (a waiter may still be blocked on it). */
     uint32_t gen = rec->gen + 1;
     SemaphoreHandle_t sem = rec->connect_sem;
     memset(rec, 0, sizeof(*rec));

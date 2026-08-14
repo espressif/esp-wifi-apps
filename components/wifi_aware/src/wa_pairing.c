@@ -51,9 +51,10 @@ wa_bootstrap_method_t wa_select_bootstrap_method(wa_security_mode_t mode,
     return WA_BOOTSTRAP_NONE;
 }
 
-/* Start the PASN exchange for @p rec. Caller has validated the record; this
- * re-validates via @p handle around the driver call (the slot can be freed
- * and re-generationed by a concurrent stop or eviction at any point). */
+/* Start the PASN exchange for @p rec. The caller already validated the
+ * record, but a concurrent session stop or eviction can free the slot (and
+ * hand it to a new peer) at any moment — so this checks @p handle again
+ * around the driver call. */
 static esp_err_t wa_start_nan_pairing(wa_peer_handle_t handle, wa_peer_rec_t *rec,
                                       uint8_t role, const wa_pairing_cred_t *cred,
                                       bool verify)
