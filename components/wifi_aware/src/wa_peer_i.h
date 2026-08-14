@@ -13,9 +13,12 @@
  * compare go through WA_HANDLE_GEN_MASK — a counter passing 2^24 wraps
  * instead of invalidating its slot forever.
  *
- * All records are deduplicated by NMI through wa_peer_upsert_by_nmi(), the
- * single allocation entry point for the service-match, bootstrap-indication,
- * NDP and already-paired-rematch paths.
+ * Records are keyed by (own_svc_id, NMI) through wa_peer_upsert(), the single
+ * allocation entry point for the service-match, bootstrap-indication, NDP and
+ * already-paired-rematch paths: one record per peer PER local session, so a
+ * device matched by two of our sessions yields two independent records and
+ * handles. Driver events that carry no service id resolve through the
+ * wa_peer_find_by_ndp / wa_peer_find_*_by_nmi helpers instead.
  *
  * Not for use by application code.
  */
@@ -115,12 +118,24 @@ wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle);
 void wa_peer_lock(void);
 void wa_peer_unlock(void);
 
-/* Allocation / dedup. Returns the existing record for this NMI or a fresh
- * zeroed one (identity fields set, gen bumped). NULL when the pool is
- * exhausted and nothing is evictable (all peers connected or mid-pairing). */
-wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN]);
+/* Allocation / dedup, keyed by (own_svc_id, nmi). Returns the existing record
+ * for this key or a fresh zeroed one (identity fields set, gen bumped). NULL
+ * when the pool is exhausted and nothing is evictable (all peers connected or
+ * mid-pairing). own_svc_id 0 is a valid key for records seeded by events that
+ * carry no service id; such orphans die in the no-session sweep. */
+wa_peer_rec_t *wa_peer_upsert(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN]);
 
-wa_peer_rec_t *wa_peer_find_by_nmi(const uint8_t nmi[ETH_ALEN]);
+wa_peer_rec_t *wa_peer_find(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN]);
+
+/* Resolution for driver events that carry no service id. Same locking rules
+ * as wa_peer_find(): the returned pointer must be re-validated under the pool
+ * lock before use. */
+wa_peer_rec_t *wa_peer_find_by_ndp(uint8_t ndp_id);
+wa_peer_rec_t *wa_peer_find_pending_by_nmi(const uint8_t nmi[ETH_ALEN]);  /* connect_pending set */
+wa_peer_rec_t *wa_peer_find_any_by_nmi(const uint8_t nmi[ETH_ALEN]);
+#if WA_PAIRING_SUPPORTED
+wa_peer_rec_t *wa_peer_find_pairing_by_nmi(const uint8_t nmi[ETH_ALEN]);  /* exchange in flight */
+#endif
 
 /* Fill a public snapshot from a record */
 void wa_peer_fill_info(const wa_peer_rec_t *rec, wa_peer_info_t *out);

@@ -56,7 +56,48 @@ wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle)
     return rec;
 }
 
-wa_peer_rec_t *wa_peer_find_by_nmi(const uint8_t nmi[ETH_ALEN])
+wa_peer_rec_t *wa_peer_find(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN])
+{
+    if (nmi == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < WA_MAX_PEERS; i++) {
+        if (s_peers[i].in_use && s_peers[i].own_svc_id == own_svc_id &&
+                memcmp(s_peers[i].nmi, nmi, ETH_ALEN) == 0) {
+            return &s_peers[i];
+        }
+    }
+    return NULL;
+}
+
+wa_peer_rec_t *wa_peer_find_by_ndp(uint8_t ndp_id)
+{
+    if (ndp_id == 0) {
+        return NULL;
+    }
+    for (int i = 0; i < WA_MAX_PEERS; i++) {
+        if (s_peers[i].in_use && s_peers[i].ndp_id == ndp_id) {
+            return &s_peers[i];
+        }
+    }
+    return NULL;
+}
+
+wa_peer_rec_t *wa_peer_find_pending_by_nmi(const uint8_t nmi[ETH_ALEN])
+{
+    if (nmi == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < WA_MAX_PEERS; i++) {
+        if (s_peers[i].in_use && s_peers[i].connect_pending &&
+                memcmp(s_peers[i].nmi, nmi, ETH_ALEN) == 0) {
+            return &s_peers[i];
+        }
+    }
+    return NULL;
+}
+
+wa_peer_rec_t *wa_peer_find_any_by_nmi(const uint8_t nmi[ETH_ALEN])
 {
     if (nmi == NULL) {
         return NULL;
@@ -68,6 +109,24 @@ wa_peer_rec_t *wa_peer_find_by_nmi(const uint8_t nmi[ETH_ALEN])
     }
     return NULL;
 }
+
+#if WA_PAIRING_SUPPORTED
+wa_peer_rec_t *wa_peer_find_pairing_by_nmi(const uint8_t nmi[ETH_ALEN])
+{
+    if (nmi == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < WA_MAX_PEERS; i++) {
+        if (s_peers[i].in_use &&
+                s_peers[i].pairing_state != WA_PAIR_IDLE &&
+                s_peers[i].pairing_state != WA_PAIR_DONE &&
+                memcmp(s_peers[i].nmi, nmi, ETH_ALEN) == 0) {
+            return &s_peers[i];
+        }
+    }
+    return NULL;
+}
+#endif
 
 /* Caller holds s_pool_lock. Free slot, else evict the oldest peer with no
  * datapath and no pairing in flight. Returns NULL when nothing is
@@ -104,7 +163,7 @@ static wa_peer_rec_t *pool_alloc_locked(wa_peer_handle_t *evicted_out)
     return oldest;
 }
 
-wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
+wa_peer_rec_t *wa_peer_upsert(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN])
 {
     if (nmi == NULL) {
         return NULL;
@@ -112,7 +171,7 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
 
     wa_peer_handle_t evicted = WA_PEER_NONE;
     portENTER_CRITICAL(&s_pool_lock);
-    wa_peer_rec_t *rec = wa_peer_find_by_nmi(nmi);
+    wa_peer_rec_t *rec = wa_peer_find(own_svc_id, nmi);
     if (rec != NULL) {
         rec->last_seen = ++s_seen_tick;
         portEXIT_CRITICAL(&s_pool_lock);
@@ -135,6 +194,7 @@ wa_peer_rec_t *wa_peer_upsert_by_nmi(const uint8_t nmi[ETH_ALEN])
     rec->connect_status = -1;
     rec->in_use = true;
     rec->last_seen = ++s_seen_tick;
+    rec->own_svc_id = own_svc_id;
     memcpy(rec->nmi, nmi, ETH_ALEN);
     portEXIT_CRITICAL(&s_pool_lock);
 

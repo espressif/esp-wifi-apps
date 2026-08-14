@@ -554,7 +554,7 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
         return ret;
     }
 
-    wa_peer_rec_t *record = wa_peer_upsert_by_nmi(nmi);
+    wa_peer_rec_t *record = wa_peer_upsert(subscribe_id, nmi);
     if (record == NULL) {
         return ESP_ERR_NO_MEM;
     }
@@ -584,7 +584,6 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
     /* Store IDs and flags */
     record->publish_id = publish_id;
     record->subscribe_id = subscribe_id;
-    record->own_svc_id = subscribe_id;
     record->ndpe_support = ndpe_support;
     record->srv_received = false;
     record->selected_method = selected_method;
@@ -890,7 +889,7 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
             ESP_LOGE(TAG, "Failed to add bare peer record: %s", esp_err_to_name(ret));
             return;
         }
-        matched = wa_peer_find_by_nmi(evt->pub_if_mac);
+        matched = wa_peer_find(evt->subscribe_id, evt->pub_if_mac);
     }
 
     if (matched != NULL) {
@@ -970,7 +969,7 @@ static esp_err_t wa_sd_add_bare_peer(const uint8_t nmi[6], uint8_t publish_id,
                                      wa_bootstrap_method_t selected_method,
                                      wa_security_mode_t mode, bool already_paired)
 {
-    wa_peer_rec_t *record = wa_peer_upsert_by_nmi(nmi);
+    wa_peer_rec_t *record = wa_peer_upsert(subscribe_id, nmi);
     if (record == NULL) {
         ESP_LOGE(TAG, "Failed to allocate bare peer record");
         return ESP_ERR_NO_MEM;
@@ -978,7 +977,6 @@ static esp_err_t wa_sd_add_bare_peer(const uint8_t nmi[6], uint8_t publish_id,
 
     record->publish_id = publish_id;
     record->subscribe_id = subscribe_id;
-    record->own_svc_id = subscribe_id;
     record->ndpe_support = ndpe_support;
     record->selected_method = selected_method;
     record->mode = mode;
@@ -1090,7 +1088,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
      * stop can free the record at any point around this handler. */
     bool stored = false;
     wa_peer_lock();
-    wa_peer_rec_t *ptr_record = wa_peer_find_by_nmi(evt->peer_if_mac);
+    wa_peer_rec_t *ptr_record = wa_peer_find(evt->inst_id, evt->peer_if_mac);
     if (ptr_record != NULL) {
         ptr_record->port = port;
         ptr_record->srv_received = true;
@@ -1131,11 +1129,13 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
              MAC2STR(evt->peer_nmi), evt->ndp_id, evt->publish_id);
 
     /* Seed (or refresh) the peer record while the event still carries our
-     * publish id — the confirm event does not, and advertise-stop frees its
-     * peers by matching own_svc_id. */
-    wa_peer_rec_t *rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
+     * publish id — the confirm event does not; it resolves this record by the
+     * ndp_id stamped here. */
+    wa_peer_rec_t *rec = wa_peer_upsert(evt->publish_id, evt->peer_nmi);
     if (rec != NULL) {
-        rec->own_svc_id = evt->publish_id;
+        wa_peer_lock();
+        rec->ndp_id = evt->ndp_id;
+        wa_peer_unlock();
     } else {
         ESP_LOGW(TAG, "No peer slot for inbound NDP from "MACSTR, MAC2STR(evt->peer_nmi));
     }
@@ -1244,15 +1244,23 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
 
     wifi_event_ndp_confirm_t *evt = (wifi_event_ndp_confirm_t *)event_data;
 
-    /* Resolve (or create — publisher side may not know this peer yet) the
-     * record so the datapath event can carry a valid handle. */
-    wa_peer_rec_t *found_record = wa_peer_upsert_by_nmi(evt->peer_nmi);
+    /* The confirm event carries no service id: resolve the record by the
+     * ndp_id stamped at indication time (inbound), else by the outbound
+     * connect in flight to this NMI. Records are created by the indication /
+     * match paths, never here. Two concurrent outbound connects to different
+     * services of ONE device are indistinguishable here — serialize such
+     * connects at the application level. */
+    wa_peer_rec_t *found_record;
     wa_peer_handle_t handle = WA_PEER_NONE;
-    if (found_record != NULL) {
-        wa_peer_lock();
-        handle = wa_peer_handle(found_record);
-        wa_peer_unlock();
+    wa_peer_lock();
+    found_record = wa_peer_find_by_ndp(evt->ndp_id);
+    if (found_record == NULL) {
+        found_record = wa_peer_find_pending_by_nmi(evt->peer_nmi);
     }
+    if (found_record != NULL) {
+        handle = wa_peer_handle(found_record);
+    }
+    wa_peer_unlock();
 
     /* Build the result (IPv6 address, SRV port) in locals; publication into
      * the record happens under the pool lock below, so a wifi_aware_connect()

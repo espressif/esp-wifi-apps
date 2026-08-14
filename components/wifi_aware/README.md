@@ -27,10 +27,11 @@ One service name can be registered only once per device: advertising *and*
 discovering the same `service_type`/`proto` simultaneously is rejected by the
 NAN stack.
 
-Peer records are kept per device (NMI), not per service: if one peer device
-matches several concurrently running discover sessions, all sessions see the
-same handle and its snapshot reflects the most recent match. Discovering a
-single service type — the common case — is unaffected.
+Peer records are kept per (session, device): if one peer device matches
+several concurrently running discover sessions, each session gets its own
+handle addressing that service instance on the peer — connecting through one
+handle never targets the other session's service. NAN pairing remains
+device-level (one cached credential serves all of a device's handles).
 
 Durable identity exists only for peers that support NPK/NIK caching: after
 pairing once, such a peer is re-identified on any later encounter via the NAN

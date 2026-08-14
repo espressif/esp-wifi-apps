@@ -74,4 +74,4 @@ wa_bootstrap_method_t wa_select_bootstrap_method(wa_security_mode_t mode,
 #endif
 
 /* Peer records live in the fixed pool declared in wa_peer_i.h (wa_peer_rec_t,
- * wa_peer_upsert_by_nmi / wa_peer_find_* / wa_peer_free_*). */
+ * wa_peer_upsert / wa_peer_find_* / wa_peer_free_*). */

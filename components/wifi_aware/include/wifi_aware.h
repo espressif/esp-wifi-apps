@@ -102,12 +102,13 @@ extern "C" {
  * Valid for one encounter (see the identity model in the file header). A
  * stale handle is safe to use: every API returns ESP_ERR_NOT_FOUND for it.
  *
- * @note Peer records are keyed by the peer's NAN management interface address:
- *       one physical peer maps to one handle at a time. Engaging the same peer
- *       through several concurrent sessions (e.g. two subscriptions both
- *       matching it) is not supported yet — the sessions would share, and
- *       overwrite, one record. Concurrent sessions engaging disjoint peers are
- *       fully supported.
+ * @note A handle names a peer AS SEEN BY ONE SESSION: the same physical
+ *       device matched by two of our sessions (e.g. it publishes two services
+ *       we both subscribe to) yields two independent handles, each addressing
+ *       that service instance. NAN pairing is device-level — verifying or
+ *       pairing via one handle stores a device credential the sibling handle's
+ *       flows also benefit from, but only the handle the exchange ran on sees
+ *       its state (paired) change.
  */
 typedef uint32_t wa_peer_handle_t;
 #define WA_PEER_NONE    ((wa_peer_handle_t)0)   /**< Never a valid handle */

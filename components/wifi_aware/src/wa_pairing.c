@@ -303,7 +303,7 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
 
         /* Responder side: track the exchange on a peer record (created here if
          * this publisher never saw the peer before). */
-        wa_peer_rec_t *rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
+        wa_peer_rec_t *rec = wa_peer_upsert(evt->own_svc_id, evt->peer_nmi);
         if (rec == NULL) {
             ESP_LOGE(TAG, "No peer slot for bootstrap request from "MACSTR", rejecting",
                      MAC2STR(evt->peer_nmi));
@@ -319,7 +319,6 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
         rec->pairing_role = NAN_PAIRING_ROLE_RESPONDER;
         rec->pairing_state = WA_PAIR_BOOTSTRAP_RCVD;
         rec->peer_svc_id = evt->peer_svc_id;
-        rec->own_svc_id = evt->own_svc_id;
         wa_peer_unlock();
 
         wa_event_bootstrap_indication_t ind = {0};
@@ -333,18 +332,17 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
 
     if (evt->type == WIFI_NAN_NPBA_TYPE_RESPONSE) {
         /* Initiator side: bootstrap exchange finished. */
-        wa_peer_rec_t *rec = wa_peer_find_by_nmi(evt->peer_nmi);
+        wa_peer_rec_t *rec = wa_peer_find(evt->own_svc_id, evt->peer_nmi);
         if (rec == NULL && evt->status == WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
             /* BOOTSTRAP_SENT shields the record from eviction, but a session
              * stop racing the exchange frees it regardless: re-seed it so the
              * event carries a usable handle for wifi_aware_pairing_start(). */
-            rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
+            rec = wa_peer_upsert(evt->own_svc_id, evt->peer_nmi);
             if (rec != NULL) {
                 wa_peer_lock();
                 rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
                 rec->pairing_state = WA_PAIR_BOOTSTRAP_SENT;
                 rec->peer_svc_id = evt->peer_svc_id;
-                rec->own_svc_id = evt->own_svc_id;
                 /* Initiator side: the peer is the publisher, so its instance
                  * id doubles as the publish id the NDP request is built from. */
                 rec->publish_id = evt->peer_svc_id;
@@ -384,7 +382,13 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     }
     wifi_event_nan_pairing_complete_t *evt = (wifi_event_nan_pairing_complete_t *)event_data;
 
-    wa_peer_rec_t *rec = wa_peer_find_by_nmi(evt->peer_nmi);
+    /* The confirm event carries no service id, and pairing is a device-level
+     * exchange: prefer the record whose exchange is in flight, else any record
+     * of this device (driver-automatic verification has no app-side exchange). */
+    wa_peer_rec_t *rec = wa_peer_find_pairing_by_nmi(evt->peer_nmi);
+    if (rec == NULL) {
+        rec = wa_peer_find_any_by_nmi(evt->peer_nmi);
+    }
     if (rec == NULL) {
         /* Responder-side PASN verification is handled entirely inside the
          * driver (Auth1 + NIRA against the cached NPK) with no bootstrap or
@@ -395,7 +399,7 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
                      MAC2STR(evt->peer_nmi));
             return;
         }
-        rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
+        rec = wa_peer_upsert(0, evt->peer_nmi);
         if (rec == NULL) {
             ESP_LOGE(TAG, "No peer slot for pairing confirm from "MACSTR,
                      MAC2STR(evt->peer_nmi));
