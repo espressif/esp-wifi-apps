@@ -339,6 +339,10 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
                 rec->pairing_state = WA_PAIR_BOOTSTRAP_SENT;
                 rec->peer_svc_id = evt->peer_svc_id;
                 rec->own_svc_id = evt->own_svc_id;
+                /* Initiator side: the peer is the publisher, so its instance
+                 * id doubles as the publish id the NDP request is built from. */
+                rec->publish_id = evt->peer_svc_id;
+                rec->subscribe_id = evt->own_svc_id;
                 wa_peer_unlock();
                 ESP_LOGI(TAG, "Re-seeded peer record for completed bootstrap with "MACSTR,
                          MAC2STR(evt->peer_nmi));
