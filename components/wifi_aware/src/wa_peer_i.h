@@ -129,13 +129,10 @@ wa_peer_rec_t *wa_peer_find(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN]);
 
 /* Resolution for driver events that carry no service id. Same locking rules
  * as wa_peer_find(): the returned pointer must be re-validated under the pool
- * lock before use. */
-wa_peer_rec_t *wa_peer_find_by_ndp(uint8_t ndp_id);
+ * lock before use. Both require the NMI too — ndp ids alone are not unique
+ * across peers (inbound ids are chosen by the remote initiator). */
+wa_peer_rec_t *wa_peer_find_by_ndp(uint8_t ndp_id, const uint8_t nmi[ETH_ALEN]);
 wa_peer_rec_t *wa_peer_find_pending_by_nmi(const uint8_t nmi[ETH_ALEN]);  /* connect_pending set */
-wa_peer_rec_t *wa_peer_find_any_by_nmi(const uint8_t nmi[ETH_ALEN]);
-#if WA_PAIRING_SUPPORTED
-wa_peer_rec_t *wa_peer_find_pairing_by_nmi(const uint8_t nmi[ETH_ALEN]);  /* exchange in flight */
-#endif
 
 /* Fill a public snapshot from a record */
 void wa_peer_fill_info(const wa_peer_rec_t *rec, wa_peer_info_t *out);

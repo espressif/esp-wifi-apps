@@ -1128,91 +1128,82 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
     ESP_LOGI(TAG, "NDP Indication: Peer "MACSTR" [NDP ID: %d, Service ID: %d]",
              MAC2STR(evt->peer_nmi), evt->ndp_id, evt->publish_id);
 
-    /* Seed (or refresh) the peer record while the event still carries our
-     * publish id — the confirm event does not; it resolves this record by the
-     * ndp_id stamped here. */
-    wa_peer_rec_t *rec = wa_peer_upsert(evt->publish_id, evt->peer_nmi);
-    if (rec != NULL) {
-        wa_peer_lock();
-        rec->ndp_id = evt->ndp_id;
-        wa_peer_unlock();
-    } else {
-        ESP_LOGW(TAG, "No peer slot for inbound NDP from "MACSTR, MAC2STR(evt->peer_nmi));
-    }
-
-    /* Accept incoming datapath request */
     wifi_nan_datapath_resp_t ndp_resp = {0};
-    ndp_resp.accept = true;
     ndp_resp.ndp_id = evt->ndp_id;
     memcpy(ndp_resp.peer_mac, evt->peer_nmi, ETH_ALEN);
 
-#if WA_NDPE_SUPPORT
-    /* Get own MAC address to derive IPv6 link-local address */
-    uint8_t own_mac[ETH_ALEN];
-    esp_err_t ret = esp_wifi_get_mac(WIFI_IF_NAN, own_mac);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get NAN MAC address: %s", esp_err_to_name(ret));
-        return;
-    }
-
-    /* Find published service info by publish_id */
-    wa_service_ctx_t *pub_info = wa_ctx_resolve(evt->publish_id, WA_ROLE_ADVERTISE);
-
-    /* Check if this peer already received SRV record via Follow-up (legacy peer without NDPE) */
-    if (is_legacy_peer(evt->peer_nmi)) {
-        /* Legacy peer - already has SRV record, don't include SSI */
-        ESP_LOGI(TAG, "NDP from legacy peer "MACSTR" - SRV already sent via Follow-up",
+    /* Seed (or refresh) the peer record while the event still carries our
+     * publish id — the confirm event does not; it resolves this record by the
+     * ndp_id stamped after the accept below. Without a record the datapath
+     * would be untrackable (the confirm handler creates none), so reject. */
+    bool accept = true;
+    wa_peer_rec_t *rec = wa_peer_upsert(evt->publish_id, evt->peer_nmi);
+    wa_peer_handle_t handle = WA_PEER_NONE;
+    if (rec == NULL) {
+        ESP_LOGW(TAG, "No peer slot for inbound NDP from "MACSTR", rejecting",
                  MAC2STR(evt->peer_nmi));
-        ndp_resp.ssi = NULL;
-        ndp_resp.ssi_len = 0;
+        accept = false;
     } else {
-        /* ESP client with NDPE support - include SRV record in NDP Response */
-        if (pub_info == NULL) {
-            ESP_LOGE(TAG, "No published service info for publish_id=%u", evt->publish_id);
-            return;
-        }
-        uint16_t port = pub_info->port;
-
-        uint8_t *ssi = NULL;
-        uint16_t ssi_len = 0;
-        ret = get_ssi_for_srv_record(pub_info->service_name, port, &ssi, &ssi_len);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to create SSI for SRV record");
-            return;
-        }
-        ndp_resp.ssi = ssi;
-        ndp_resp.ssi_len = ssi_len;
-
-        ret = esp_wifi_nan_datapath_resp(&ndp_resp);
-
-        /* Free SSI buffer */
-        free(ssi);
-
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to respond to NDP request: %s", esp_err_to_name(ret));
-        } else {
-            ESP_LOGI(TAG, "Accepted NDP from NDPE peer "MACSTR" with SRV record (service=%s, port=%u)",
-                     MAC2STR(evt->peer_nmi), pub_info->service_name, port);
-        }
-        return;
+        wa_peer_lock();
+        handle = wa_peer_handle(rec);
+        wa_peer_unlock();
     }
 
-    ret = esp_wifi_nan_datapath_resp(&ndp_resp);
+#if WA_NDPE_SUPPORT
+    wa_service_ctx_t *pub_info = wa_ctx_resolve(evt->publish_id, WA_ROLE_ADVERTISE);
+    bool legacy = is_legacy_peer(evt->peer_nmi);
+    uint8_t *ssi = NULL;
+    uint16_t ssi_len = 0;
+
+    if (accept && !legacy) {
+        /* NDPE-capable peer: deliver the SRV record in the NDP response
+         * (a legacy peer already got it via Follow-up). */
+        if (pub_info == NULL) {
+            ESP_LOGE(TAG, "No published service info for publish_id=%u, rejecting", evt->publish_id);
+            accept = false;
+        } else if (get_ssi_for_srv_record(pub_info->service_name, pub_info->port,
+                                          &ssi, &ssi_len) != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to create SSI for SRV record, rejecting");
+            accept = false;
+        } else {
+            ndp_resp.ssi = ssi;
+            ndp_resp.ssi_len = ssi_len;
+        }
+    }
+#endif
+
+    ndp_resp.accept = accept;
+    esp_err_t ret = esp_wifi_nan_datapath_resp(&ndp_resp);
+#if WA_NDPE_SUPPORT
+    free(ssi);
+#endif
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to respond to NDP request: %s", esp_err_to_name(ret));
+        return;
+    }
+    if (!accept) {
+        return;
+    }
+
+    /* The accept is on the air: stamp the ndp_id (making the slot busy) only
+     * now, so no failure path above can pin the record forever. */
+    wa_peer_lock();
+    if (wa_peer_lookup(handle) == rec) {
+        rec->ndp_id = evt->ndp_id;
+    }
+    wa_peer_unlock();
+
+#if WA_NDPE_SUPPORT
+    if (legacy) {
+        ESP_LOGI(TAG, "Accepted NDP from legacy peer "MACSTR" (SRV already sent via Follow-up)",
+                 MAC2STR(evt->peer_nmi));
     } else {
-        ESP_LOGI(TAG, "Accepted NDP from legacy peer "MACSTR, MAC2STR(evt->peer_nmi));
+        ESP_LOGI(TAG, "Accepted NDP from NDPE peer "MACSTR" with SRV record (service=%s, port=%u)",
+                 MAC2STR(evt->peer_nmi), pub_info->service_name, pub_info->port);
     }
 #else
-    /* NDPE not supported, SRV record sent via Follow-up */
-    /* Just accept the NDP without SSI (ssi/ssi_len members don't exist in older ESP-IDF) */
-    esp_err_t ret = esp_wifi_nan_datapath_resp(&ndp_resp);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to respond to NDP request: %s", esp_err_to_name(ret));
-    } else {
-        ESP_LOGI(TAG, "Accepted NDP from peer "MACSTR" (NDPE not supported in this ESP-IDF version)",
-                 MAC2STR(evt->peer_nmi));
-    }
+    ESP_LOGI(TAG, "Accepted NDP from peer "MACSTR" (NDPE not supported in this ESP-IDF version)",
+             MAC2STR(evt->peer_nmi));
 #endif
 }
 
@@ -1253,7 +1244,7 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
     wa_peer_rec_t *found_record;
     wa_peer_handle_t handle = WA_PEER_NONE;
     wa_peer_lock();
-    found_record = wa_peer_find_by_ndp(evt->ndp_id);
+    found_record = wa_peer_find_by_ndp(evt->ndp_id, evt->peer_nmi);
     if (found_record == NULL) {
         found_record = wa_peer_find_pending_by_nmi(evt->peer_nmi);
     }
@@ -1323,7 +1314,15 @@ static void nan_ndp_confirm_event_handler(void *arg, esp_event_base_t event_base
             }
 #endif
         } else {
-            ESP_LOGW(TAG, "No PTR record found for peer "MACSTR, MAC2STR(evt->peer_nmi));
+            /* Accepted datapath with no record to track it (freed between
+             * indication and confirm): the application can never see or
+             * disconnect it, so end it instead of leaking a live NDP. */
+            ESP_LOGW(TAG, "No record for confirmed NDP %d from "MACSTR", ending datapath",
+                     evt->ndp_id, MAC2STR(evt->peer_nmi));
+            wifi_nan_datapath_end_req_t end = {0};
+            end.ndp_id = evt->ndp_id;
+            memcpy(end.peer_mac, evt->peer_nmi, ETH_ALEN);
+            esp_wifi_nan_datapath_end(&end);
         }
     } else {
         ESP_LOGW(TAG, "NDP Rejected by peer "MACSTR" [NDP ID: %d]",

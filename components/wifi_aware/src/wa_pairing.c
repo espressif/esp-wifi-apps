@@ -126,16 +126,16 @@ esp_err_t wifi_aware_pairing_bootstrap_request(wa_peer_handle_t peer, wa_bootstr
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* The bootstrap event only carries service ids, so seed them from the
-     * discovery record (initiator: our subscribe id, peer's publish id).
-     * BOOTSTRAP_SENT is optimistic — it also shields the slot from eviction
-     * during the driver call — and is reverted on failure. */
+    /* The bootstrap event only carries service ids, so seed the peer's from
+     * the discovery record (own_svc_id is the record's pool key, set at
+     * allocation — never rewrite it). BOOTSTRAP_SENT is optimistic — it also
+     * shields the slot from eviction during the driver call — and is
+     * reverted on failure. */
     rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
-    rec->own_svc_id = rec->subscribe_id;
     rec->peer_svc_id = rec->publish_id;
     rec->pairing_state = WA_PAIR_BOOTSTRAP_SENT;
 
-    req.inst_id = rec->subscribe_id;
+    req.inst_id = rec->own_svc_id;
     req.peer_inst_id = rec->publish_id;
     memcpy(req.peer_mac, rec->nmi, ETH_ALEN);
     wa_peer_unlock();
@@ -269,9 +269,9 @@ esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer)
     }
 
     /* Verification runs on the cached NPK — no bootstrap, no credential.
-     * The initiator role and ids mirror the bootstrap-request seeding. */
+     * The initiator role and ids mirror the bootstrap-request seeding
+     * (own_svc_id is the pool key, set at allocation — never rewrite it). */
     rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
-    rec->own_svc_id = rec->subscribe_id;
     rec->peer_svc_id = rec->publish_id;
     wa_peer_unlock();
 
@@ -383,40 +383,71 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     wifi_event_nan_pairing_complete_t *evt = (wifi_event_nan_pairing_complete_t *)event_data;
 
     /* The confirm event carries no service id, and pairing is a device-level
-     * exchange: prefer the record whose exchange is in flight, else any record
-     * of this device (driver-automatic verification has no app-side exchange). */
-    wa_peer_rec_t *rec = wa_peer_find_pairing_by_nmi(evt->peer_nmi);
-    if (rec == NULL) {
-        rec = wa_peer_find_any_by_nmi(evt->peer_nmi);
+     * exchange. Resolve and stamp in one critical section: the record with an
+     * exchange in flight is the one this confirm belongs to; with none (the
+     * driver runs responder-side verification with no app exchange), a
+     * NIRA-recognized record of the device on success only. Failures never
+     * touch a record that had no exchange in flight. */
+    wa_peer_handle_t handle = WA_PEER_NONE;
+    wa_peer_lock();
+    wa_peer_rec_t *rec = NULL;
+    wa_peer_rec_t *recognized = NULL;
+    int it = 0;
+    for (wa_peer_rec_t *r = wa_peer_iter(&it); r != NULL; r = wa_peer_iter(&it)) {
+        if (memcmp(r->nmi, evt->peer_nmi, ETH_ALEN) != 0) {
+            continue;
+        }
+        if (r->pairing_state != WA_PAIR_IDLE && r->pairing_state != WA_PAIR_DONE) {
+            rec = r;
+            break;
+        }
+        if (recognized == NULL && r->already_paired) {
+            recognized = r;
+        }
     }
-    if (rec == NULL) {
-        /* Responder-side PASN verification is handled entirely inside the
-         * driver (Auth1 + NIRA against the cached NPK) with no bootstrap or
-         * app call first, so a returning peer may have no record yet. Seed
-         * one so the application still gets a usable handle. */
+    if (rec == NULL && evt->status == 0) {
+        rec = recognized;
+    }
+    if (rec != NULL) {
+        if (evt->status == 0) {
+            rec->pairing_state = WA_PAIR_DONE;
+            rec->already_paired = true;
+        } else {
+            rec->pairing_state = WA_PAIR_IDLE;
+        }
+        handle = wa_peer_handle(rec);
+    }
+    wa_peer_unlock();
+
+    if (handle == WA_PEER_NONE) {
         if (evt->status != 0) {
             ESP_LOGD(TAG, "Pairing failure for unknown peer "MACSTR", ignoring",
                      MAC2STR(evt->peer_nmi));
             return;
         }
+        /* Responder-side PASN verification is handled entirely inside the
+         * driver (Auth1 + NIRA against the cached NPK) with no bootstrap or
+         * app call first, so a returning peer may have no record yet. Seed
+         * one so the application still gets a usable handle. */
         rec = wa_peer_upsert(0, evt->peer_nmi);
         if (rec == NULL) {
             ESP_LOGE(TAG, "No peer slot for pairing confirm from "MACSTR,
                      MAC2STR(evt->peer_nmi));
             return;
         }
+        wa_peer_lock();
+        if (rec->in_use && memcmp(rec->nmi, evt->peer_nmi, ETH_ALEN) == 0) {
+            rec->pairing_state = WA_PAIR_DONE;
+            rec->already_paired = true;
+            handle = wa_peer_handle(rec);
+        }
+        wa_peer_unlock();
+        if (handle == WA_PEER_NONE) {
+            return;
+        }
         ESP_LOGI(TAG, "Seeded peer record for driver-verified peer "MACSTR,
                  MAC2STR(evt->peer_nmi));
     }
-
-    wa_peer_lock();
-    if (evt->status == 0) {
-        rec->pairing_state = WA_PAIR_DONE;
-        rec->already_paired = true;
-    } else {
-        rec->pairing_state = WA_PAIR_IDLE;
-    }
-    wa_peer_unlock();
 
     if (evt->status == 0) {
         ESP_LOGI(TAG, "Pairing confirmed with "MACSTR, MAC2STR(evt->peer_nmi));
@@ -426,7 +457,7 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     }
 
     wa_event_pairing_confirmed_t out = {0};
-    out.peer = wa_peer_handle(rec);
+    out.peer = handle;
     out.status = evt->status;
     out.reason_code = evt->reason_code;
     wa_post_event(WA_EVENT_PAIRING_CONFIRMED, &out, sizeof(out));

@@ -105,10 +105,12 @@ extern "C" {
  * @note A handle names a peer AS SEEN BY ONE SESSION: the same physical
  *       device matched by two of our sessions (e.g. it publishes two services
  *       we both subscribe to) yields two independent handles, each addressing
- *       that service instance. NAN pairing is device-level — verifying or
- *       pairing via one handle stores a device credential the sibling handle's
- *       flows also benefit from, but only the handle the exchange ran on sees
- *       its state (paired) change.
+ *       that service instance. The pairing credential itself is device-level
+ *       (cached once per device), but all pairing STATE is per handle:
+ *       pairing via handle A does not set already_paired/paired on sibling
+ *       handle B, and wifi_aware_pairing_verify(B) is accepted only once B's
+ *       own encounter was NIRA-recognized — i.e. after the device is
+ *       rediscovered through B's session.
  */
 typedef uint32_t wa_peer_handle_t;
 #define WA_PEER_NONE    ((wa_peer_handle_t)0)   /**< Never a valid handle */

@@ -56,31 +56,57 @@ wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle)
     return rec;
 }
 
-wa_peer_rec_t *wa_peer_find(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN])
+/* All finders share one scan so the slot-liveness rule lives in one place. */
+typedef bool (*pool_pred_t)(const wa_peer_rec_t *rec, const void *key);
+
+static wa_peer_rec_t *pool_find(pool_pred_t pred, const void *key)
 {
-    if (nmi == NULL) {
-        return NULL;
-    }
     for (int i = 0; i < WA_MAX_PEERS; i++) {
-        if (s_peers[i].in_use && s_peers[i].own_svc_id == own_svc_id &&
-                memcmp(s_peers[i].nmi, nmi, ETH_ALEN) == 0) {
+        if (s_peers[i].in_use && pred(&s_peers[i], key)) {
             return &s_peers[i];
         }
     }
     return NULL;
 }
 
-wa_peer_rec_t *wa_peer_find_by_ndp(uint8_t ndp_id)
+struct pool_key {
+    uint8_t id;                 /* own_svc_id or ndp_id, per predicate */
+    const uint8_t *nmi;
+};
+
+static bool match_svc_nmi(const wa_peer_rec_t *rec, const void *key)
 {
-    if (ndp_id == 0) {
+    const struct pool_key *k = key;
+    return rec->own_svc_id == k->id && memcmp(rec->nmi, k->nmi, ETH_ALEN) == 0;
+}
+
+static bool match_ndp_nmi(const wa_peer_rec_t *rec, const void *key)
+{
+    const struct pool_key *k = key;
+    return rec->ndp_id == k->id && memcmp(rec->nmi, k->nmi, ETH_ALEN) == 0;
+}
+
+static bool match_pending_nmi(const wa_peer_rec_t *rec, const void *key)
+{
+    return rec->connect_pending && memcmp(rec->nmi, key, ETH_ALEN) == 0;
+}
+
+wa_peer_rec_t *wa_peer_find(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN])
+{
+    if (nmi == NULL) {
         return NULL;
     }
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
-        if (s_peers[i].in_use && s_peers[i].ndp_id == ndp_id) {
-            return &s_peers[i];
-        }
+    struct pool_key key = { .id = own_svc_id, .nmi = nmi };
+    return pool_find(match_svc_nmi, &key);
+}
+
+wa_peer_rec_t *wa_peer_find_by_ndp(uint8_t ndp_id, const uint8_t nmi[ETH_ALEN])
+{
+    if (ndp_id == 0 || nmi == NULL) {
+        return NULL;
     }
-    return NULL;
+    struct pool_key key = { .id = ndp_id, .nmi = nmi };
+    return pool_find(match_ndp_nmi, &key);
 }
 
 wa_peer_rec_t *wa_peer_find_pending_by_nmi(const uint8_t nmi[ETH_ALEN])
@@ -88,45 +114,8 @@ wa_peer_rec_t *wa_peer_find_pending_by_nmi(const uint8_t nmi[ETH_ALEN])
     if (nmi == NULL) {
         return NULL;
     }
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
-        if (s_peers[i].in_use && s_peers[i].connect_pending &&
-                memcmp(s_peers[i].nmi, nmi, ETH_ALEN) == 0) {
-            return &s_peers[i];
-        }
-    }
-    return NULL;
+    return pool_find(match_pending_nmi, nmi);
 }
-
-wa_peer_rec_t *wa_peer_find_any_by_nmi(const uint8_t nmi[ETH_ALEN])
-{
-    if (nmi == NULL) {
-        return NULL;
-    }
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
-        if (s_peers[i].in_use && memcmp(s_peers[i].nmi, nmi, ETH_ALEN) == 0) {
-            return &s_peers[i];
-        }
-    }
-    return NULL;
-}
-
-#if WA_PAIRING_SUPPORTED
-wa_peer_rec_t *wa_peer_find_pairing_by_nmi(const uint8_t nmi[ETH_ALEN])
-{
-    if (nmi == NULL) {
-        return NULL;
-    }
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
-        if (s_peers[i].in_use &&
-                s_peers[i].pairing_state != WA_PAIR_IDLE &&
-                s_peers[i].pairing_state != WA_PAIR_DONE &&
-                memcmp(s_peers[i].nmi, nmi, ETH_ALEN) == 0) {
-            return &s_peers[i];
-        }
-    }
-    return NULL;
-}
-#endif
 
 /* Caller holds s_pool_lock. Free slot, else evict the oldest peer with no
  * datapath and no pairing in flight. Returns NULL when nothing is
