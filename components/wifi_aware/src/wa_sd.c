@@ -113,6 +113,15 @@ typedef enum {
  * encoder as sub-attributes are added. */
 #define GSP_SUBATTR_HDR_LEN     (1 + 2)
 
+/* On-air WFA SSI header: OUI (3 bytes) + protocol id (1 byte). This is a
+ * wire-format constant on purpose. It used to be sizeof(wifi_nan_wfa_ssi_t),
+ * but that struct's size differs across IDF releases (8 bytes on v5.x due to
+ * alignment, 4 on v6.x), so firmware built on different IDF versions wrote
+ * and expected headers of different lengths and could not parse each other's
+ * service info. The wire format must not depend on a struct layout. */
+#define WA_WFA_SSI_HDR_LEN      4
+#define WA_WFA_SSI_PROTO_OFFSET 3
+
 /* Datapath-confirm signalling lives per peer record (wa_peer_rec_t::connect_sem):
  * a connection request blocks on its peer's semaphore until the asynchronous
  * NDP-confirm handler has stored that peer's IPv6/port and result, so connects
@@ -343,13 +352,11 @@ static void add_legacy_peer(const uint8_t *peer_mac)
 
 static int add_ssi_gsp_attr(uint8_t *buf)
 {
-    wifi_nan_wfa_ssi_t *wfa_ssi = (wifi_nan_wfa_ssi_t *)buf;
-    uint8_t oui_wfa[WIFI_OUI_LEN] = {0x50, 0x6F, 0x9A};
-
-    memcpy(wfa_ssi->wfa_oui, oui_wfa, WIFI_OUI_LEN);
-    wfa_ssi->proto = WIFI_SVC_PROTO_GENERIC;
-
-    return sizeof(wifi_nan_wfa_ssi_t);
+    buf[0] = 0x50;      /* WFA OUI */
+    buf[1] = 0x6F;
+    buf[2] = 0x9A;
+    buf[WA_WFA_SSI_PROTO_OFFSET] = WIFI_SVC_PROTO_GENERIC;
+    return WA_WFA_SSI_HDR_LEN;
 }
 
 /**
@@ -410,8 +417,8 @@ static esp_err_t parse_gsp_subattribute_for_ptr_query(const uint8_t *ssi, uint16
     if (txt_info_out) *txt_info_out = NULL;
     if (txt_info_len_out) *txt_info_len_out = 0;
 
-    /* Skip the wifi_nan_wfa_ssi_t header (OUI + proto) */
-    uint16_t offset = sizeof(wifi_nan_wfa_ssi_t);
+    /* Skip the on-air WFA header (OUI + proto) */
+    uint16_t offset = WA_WFA_SSI_HDR_LEN;
     if (offset > ssi_len) {
         ESP_LOGE(TAG, "SSI buffer too small to contain WFA header");
         return ESP_ERR_INVALID_SIZE;
@@ -633,8 +640,8 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
     if (port_out) *port_out = 0;
     if (hostname_out && hostname_len > 0) hostname_out[0] = '\0';
 
-    /* Skip the wifi_nan_wfa_ssi_t header (OUI + proto) */
-    uint16_t offset = sizeof(wifi_nan_wfa_ssi_t);
+    /* Skip the on-air WFA header (OUI + proto) */
+    uint16_t offset = WA_WFA_SSI_HDR_LEN;
     if (offset > ssi_len) {
         ESP_LOGE(TAG, "SSI buffer too small to contain WFA header");
         return ESP_ERR_INVALID_SIZE;
@@ -709,7 +716,7 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name,
     }
 
     /* Allocate buffer for SSI */
-    uint16_t ssi_len = sizeof(wifi_nan_wfa_ssi_t)
+    uint16_t ssi_len = WA_WFA_SSI_HDR_LEN
                        + strlen(service_name) + GSP_SUBATTR_HDR_LEN;
 
     if (txt && txt_len > 0)
@@ -765,7 +772,7 @@ static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
     }
 
     /* Allocate buffer for SSI */
-    uint16_t ssi_len = sizeof(wifi_nan_wfa_ssi_t)
+    uint16_t ssi_len = WA_WFA_SSI_HDR_LEN
                        + strlen(service_name) + GSP_SUBATTR_HDR_LEN //Service Name sub-attr
                        + 2 + GSP_SUBATTR_HDR_LEN  //Transport Port sub-attr
                        + 1 + GSP_SUBATTR_HDR_LEN; //Transport Protocol sub-attr
@@ -942,7 +949,7 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
         ESP_LOGI(TAG, "Publisher doesn't support NDPE, sending Follow-up to request SRV record");
 
         /* Create empty GSP SSI (just WFA OUI + GSP protocol type) */
-        uint8_t empty_gsp_ssi[sizeof(wifi_nan_wfa_ssi_t)];
+        uint8_t empty_gsp_ssi[WA_WFA_SSI_HDR_LEN];
         add_ssi_gsp_attr(empty_gsp_ssi);
 
         /* Send Follow-up with empty GSP */
@@ -951,7 +958,7 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
         fup.peer_inst_id = evt->publish_id;
         memcpy(fup.peer_mac, evt->pub_if_mac, ETH_ALEN);
         fup.ssi = empty_gsp_ssi;
-        fup.ssi_len = sizeof(wifi_nan_wfa_ssi_t);
+        fup.ssi_len = WA_WFA_SSI_HDR_LEN;
 
         esp_err_t ret = esp_wifi_nan_send_message(&fup);
         if (ret != ESP_OK) {
@@ -1017,27 +1024,26 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
     ESP_LOG_BUFFER_HEXDUMP(TAG, evt->ssi, evt->ssi_len, ESP_LOG_DEBUG);
 
     /* Check if it's a WFA-defined SSI with Generic Service Protocol */
-    if (evt->ssi_len < sizeof(wifi_nan_wfa_ssi_t)) {
+    if (evt->ssi_len < WA_WFA_SSI_HDR_LEN) {
         ESP_LOGD(TAG, "Follow-up SSI too short for WFA header");
         return;
     }
 
-    wifi_nan_wfa_ssi_t *wfa_ssi = (wifi_nan_wfa_ssi_t *)evt->ssi;
-    uint8_t oui_wfa[WIFI_OUI_LEN] = {0x50, 0x6F, 0x9A};
-    
-    if (memcmp(wfa_ssi->wfa_oui, oui_wfa, WIFI_OUI_LEN) != 0) {
+    const uint8_t oui_wfa[WIFI_OUI_LEN] = {0x50, 0x6F, 0x9A};
+    if (memcmp(evt->ssi, oui_wfa, WIFI_OUI_LEN) != 0) {
         ESP_LOGD(TAG, "Follow-up SSI is not WFA-defined (starts %02x:%02x:%02x), ignoring",
                  evt->ssi[0], evt->ssi[1], evt->ssi[2]);
         return;
     }
 
-    if (wfa_ssi->proto != WIFI_SVC_PROTO_GENERIC) {
-        ESP_LOGD(TAG, "Follow-up SSI protocol is not GSP (proto=%d), ignoring", wfa_ssi->proto);
+    if (evt->ssi[WA_WFA_SSI_PROTO_OFFSET] != WIFI_SVC_PROTO_GENERIC) {
+        ESP_LOGD(TAG, "Follow-up SSI protocol is not GSP (proto=%d), ignoring",
+                 evt->ssi[WA_WFA_SSI_PROTO_OFFSET]);
         return;
     }
 
     /* Case 1: Empty GSP (4 bytes) - Subscriber requesting SRV record (we are publisher) */
-    if (evt->ssi_len == sizeof(wifi_nan_wfa_ssi_t)) {
+    if (evt->ssi_len == WA_WFA_SSI_HDR_LEN) {
         wa_service_ctx_t *pub_info = wa_ctx_resolve(evt->inst_id, WA_ROLE_ADVERTISE);
         if (pub_info == NULL) {
             ESP_LOGD(TAG, "Empty GSP received but no published service for ID=%d", evt->inst_id);
