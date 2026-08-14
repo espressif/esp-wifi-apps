@@ -48,7 +48,7 @@ wifi_aware_init()                           wifi_aware_init()
 wifi_aware_discover(cfg, &session)          wifi_aware_advertise(cfg, &session)
   -> discovery callback(peer, info)
      first time:                              WA_EVENT_BOOTSTRAP_INDICATION(peer)
-       pairing_bootstrap_request(peer)          pairing_bootstrap_respond(peer, true)
+       pairing_bootstrap_request(peer)          pairing_bootstrap_response(peer, true)
        WA_EVENT_BOOTSTRAP_COMPLETED(peer)       pairing_set_credentials(peer, &cred)
        pairing_start(peer, &cred)
      already_paired:
@@ -147,7 +147,7 @@ const wa_publish_cfg_t pub_cfg = {
 wa_session_handle_t session;
 wifi_aware_advertise(&pub_cfg, &session);
 
-/* WA_EVENT_BOOTSTRAP_INDICATION -> wifi_aware_pairing_bootstrap_respond(peer, true)
+/* WA_EVENT_BOOTSTRAP_INDICATION -> wifi_aware_pairing_bootstrap_response(peer, true)
  *                                + wifi_aware_pairing_set_credentials(peer, &cred);
  * WA_EVENT_DATAPATH_CONNECTED   -> client is connected. */
 ```

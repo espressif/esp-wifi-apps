@@ -75,12 +75,12 @@ static void bootstrap_indication_event_handler(void *arg, esp_event_base_t event
         /* Reject explicitly: silently ignoring would leave the initiator
          * waiting for a response until its own timeout. */
         ESP_LOGW(TAG, "Unsupported bootstrap method: %d, rejecting", evt->method);
-        wifi_aware_pairing_bootstrap_respond(evt->peer, false);
+        wifi_aware_pairing_bootstrap_response(evt->peer, false);
         return;
     }
 
     init_pairing_pin();
-    esp_err_t err = wifi_aware_pairing_bootstrap_respond(evt->peer, true);
+    esp_err_t err = wifi_aware_pairing_bootstrap_response(evt->peer, true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to send bootstrap response: %s", esp_err_to_name(err));
         return;

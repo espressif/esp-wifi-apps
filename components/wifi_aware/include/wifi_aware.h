@@ -513,7 +513,7 @@ esp_err_t wifi_aware_pairing_bootstrap_request(wa_peer_handle_t peer, wa_bootstr
  *         ESP_ERR_INVALID_STATE if this peer has no pending bootstrap
  *         indication
  */
-esp_err_t wifi_aware_pairing_bootstrap_respond(wa_peer_handle_t peer, bool accept);
+esp_err_t wifi_aware_pairing_bootstrap_response(wa_peer_handle_t peer, bool accept);
 
 /**
  * @brief Start the NAN pairing exchange as initiator
@@ -535,7 +535,7 @@ esp_err_t wifi_aware_pairing_start(wa_peer_handle_t peer, const wa_pairing_cred_
  * Nothing is transmitted by this call: it arms the credential the peer must
  * match in the PASN exchange it is about to initiate. Call from the
  * WA_EVENT_BOOTSTRAP_INDICATION handler after
- * wifi_aware_pairing_bootstrap_respond(peer, true). Completion is signalled
+ * wifi_aware_pairing_bootstrap_response(peer, true). Completion is signalled
  * by WA_EVENT_PAIRING_CONFIRMED.
  *
  * @param[in] peer Peer being paired with

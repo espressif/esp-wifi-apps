@@ -157,7 +157,7 @@ esp_err_t wifi_aware_pairing_bootstrap_request(wa_peer_handle_t peer, wa_bootstr
     return ret;
 }
 
-esp_err_t wifi_aware_pairing_bootstrap_respond(wa_peer_handle_t peer, bool accept)
+esp_err_t wifi_aware_pairing_bootstrap_response(wa_peer_handle_t peer, bool accept)
 {
     /* Responder (publisher) echoes PIN_CODE_DISPLAY as matched method
      * when initiator selected PIN_CODE_KEYPAD */
