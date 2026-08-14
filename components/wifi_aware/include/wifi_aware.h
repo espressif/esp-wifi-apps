@@ -16,10 +16,11 @@
  * Peers are referenced by an opaque ::wa_peer_handle_t that is valid for one
  * *encounter*: from the moment the peer is discovered (or sends a bootstrap
  * request) until it is lost. WA_EVENT_PEER_LOST announces every invalidation
- * (session stop, eviction under pool pressure) except wifi_aware_deinit(),
- * which invalidates all handles without per-peer events. The same handle is
- * used across the whole lifecycle: discovery -> pairing ->
- * connection -> teardown. Handles are never persistent: after the peer
+ * (session stop, or an idle peer being dropped because the component's peer
+ * table is full) except wifi_aware_deinit(), which invalidates all handles
+ * without per-peer events. The same handle is used across the whole
+ * lifecycle: discovery -> pairing -> connection -> teardown. Handles are
+ * never persistent: after the peer
  * rotates its randomized MAC or either side restarts, rediscovery yields a
  * NEW handle. For peers supporting NPK/NIK caching, the durable identity is
  * the cached pairing credential; such peers are re-identified on rediscovery
@@ -298,8 +299,9 @@ ESP_EVENT_DECLARE_BASE(WA_EVENT);
  * call would always time out. Copy the handle and defer to your own task.
  */
 typedef enum {
-    WA_EVENT_PEER_LOST,             /**< Peer handle invalidated (session stopped or peer
-                                         evicted under pool pressure) */
+    WA_EVENT_PEER_LOST,             /**< Peer handle invalidated: its session stopped, or the
+                                         idle peer was dropped to make room in the full peer
+                                         table */
     WA_EVENT_BOOTSTRAP_INDICATION,  /**< NAN pairing bootstrap request from a peer (responder side) */
     WA_EVENT_BOOTSTRAP_COMPLETED,   /**< NAN pairing bootstrap completed (initiator side) */
     WA_EVENT_PAIRING_CONFIRMED,     /**< NAN pairing or verification finished (both roles) */
@@ -393,13 +395,14 @@ typedef struct {
                                      wifi_aware_advertise_stop() is called. */
     const wa_dp_security_cfg_t *security;   /**< Datapath security; NULL for open */
     const wa_pairing_info_t *pairing_info;  /**< Pairing identity for the TXT record; NULL if unused.
-                                                 Ignored when pairing is disabled. On the air only
-                                                 while the session is pairable: a session advertised
-                                                 with a pairing security mode carries this TXT info
-                                                 in its SSI and DCEA Pairing Setup = 1 for its whole
-                                                 lifetime; non-pairable sessions advertise neither
-                                                 and auto-reject incoming bootstrap requests without
-                                                 an event (a non-pairable device is silent). */
+                                                 Ignored when pairing is disabled. A session whose
+                                                 security config enables pairing
+                                                 (wa_dp_security_cfg_t::mode WA_SEC_PIN_PAIRING or
+                                                 WA_SEC_BOTH_PWD_PIN_PAIRING) carries this device
+                                                 info in its SSI and sets DCEA Pairing Setup = 1 for
+                                                 its whole lifetime; other sessions advertise
+                                                 neither and reject incoming bootstrap requests
+                                                 without notifying the application. */
 } wa_publish_cfg_t;
 
 /**
@@ -559,13 +562,10 @@ esp_err_t wifi_aware_pairing_set_credentials(wa_peer_handle_t peer, const wa_pai
  * cached NIK). Uses the cached NPK; no bootstrap and no credential exchange.
  * Completion is signalled by WA_EVENT_PAIRING_CONFIRMED.
  *
- * Note: this is not new capability relative to the pre-handle API — there,
- * verification ran implicitly when wifi_aware_bootstrap_request() was called
- * for an already-paired peer (bootstrap silently skipped, verify context
- * seeded through a global slot the per-peer model removes). This API makes
- * that existing flow explicit: the caller states which protocol flow it
- * means, and wifi_aware_pairing_bootstrap_request() refuses already-paired
- * peers instead of silently substituting verification.
+ * Note: wifi_aware_pairing_bootstrap_request() rejects a peer that is
+ * already paired; for such peers call this function instead. (Earlier
+ * component versions ran this verification implicitly inside the bootstrap
+ * request.)
  *
  * @param[in] peer Already-paired peer
  * @return ESP_OK on success, ESP_ERR_NOT_FOUND for a stale handle,

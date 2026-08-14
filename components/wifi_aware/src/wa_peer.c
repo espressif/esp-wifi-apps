@@ -56,7 +56,8 @@ wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle)
     return rec;
 }
 
-/* All finders share one scan so the slot-liveness rule lives in one place. */
+/* Every lookup must skip records with in_use == false. Keeping the loop in
+ * this one function means no individual lookup can forget that check. */
 typedef bool (*pool_pred_t)(const wa_peer_rec_t *rec, const void *key);
 
 static wa_peer_rec_t *pool_find(pool_pred_t pred, const void *key)
@@ -117,9 +118,10 @@ wa_peer_rec_t *wa_peer_find_pending_by_nmi(const uint8_t nmi[ETH_ALEN])
     return pool_find(match_pending_nmi, nmi);
 }
 
-/* Caller holds s_pool_lock. Free slot, else evict the oldest peer with no
- * datapath and no pairing in flight. Returns NULL when nothing is
- * reclaimable. *evicted_out is set to the evicted peer's (now stale) handle
+/* Caller holds s_pool_lock. Returns a slot with in_use == false if one
+ * exists; otherwise evicts the least recently seen (lowest last_seen) peer
+ * that has no datapath and no pairing in flight. Returns NULL when every
+ * slot is busy. *evicted_out is set to the evicted peer's (now stale) handle
  * so the caller can post WA_EVENT_PEER_LOST outside the critical section. */
 static wa_peer_rec_t *pool_alloc_locked(wa_peer_handle_t *evicted_out)
 {

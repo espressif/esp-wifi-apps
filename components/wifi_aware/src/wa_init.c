@@ -22,7 +22,9 @@ esp_netif_t *s_nan_netif = NULL;
  * application made): only a netif we created is ours to destroy. */
 static bool s_created_netif = false;
 
-/* Stop NAN the same way it was started (version-gated in both places) */
+/* Mirror of the version gate in wifi_aware_init(): builds on IDF < 6.0 start
+ * NAN with esp_wifi_nan_start() and must stop it with esp_wifi_nan_stop();
+ * newer builds pair esp_wifi_nan_sync_start() with esp_wifi_nan_sync_stop(). */
 static esp_err_t wa_nan_stop(void)
 {
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
@@ -64,9 +66,8 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 
     ESP_LOGI(TAG, "Initializing Wi-Fi Aware service");
 
-    /* Peer-platform compatibility is the component-wide Kconfig choice
-     * CONFIG_WIFI_AWARE_COMPAT_MODE; the driver call happens after NAN start
-     * (starting NAN resets the driver's param block). */
+    /* Compatibility mode comes from the Kconfig choice WIFI_AWARE_COMPAT_MODE.
+     * Resolved here, applied after NAN start below. */
 #if WA_COMPAT_MODE_SUPPORTED
 #if defined(CONFIG_WIFI_AWARE_COMPAT_ANDROID)
     const nan_compatibility_mode_t nan_compat = NAN_COMPATIBILITY_MODE_ANDROID;
@@ -102,9 +103,12 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             nan_cfg.reset_current_nvs_creds = erase_old_creds;
 #endif
 #if WA_GROUP_MGMT_PROT_SUPPORTED && WA_SECURE_NDP_SUPPORTED
-            /* Device-global IGTKSA/BIGTKSA (Beacon + multicast-SDF BIP). Not in
-             * Android compat mode: Android supports no group ciphers, and the
-             * device-global setting forces GTKSA onto every published service. */
+            /* group_mgmt_prot protects Beacons and multicast SDFs with BIP. It
+             * is a device-wide driver setting, not per-service: enabling it
+             * also makes every published service require a group cipher
+             * (GTKSA). Android peers support no group ciphers and could not
+             * connect to such a service, so leave it off in Android compat
+             * mode. */
             nan_cfg.group_mgmt_prot = !WA_ANDROID_COMPAT;
 #endif
             ret = esp_wifi_nan_sync_start(&nan_cfg);

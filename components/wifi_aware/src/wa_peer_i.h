@@ -124,8 +124,9 @@ void wa_peer_unlock(void);
  * for this key or a fresh zeroed one (identity fields set, gen bumped). NULL
  * when the pool is exhausted and nothing is evictable (all peers connected or
  * mid-pairing). own_svc_id 0 is a valid key for records created by events
- * that carry no service id; no session owns such records, so they are freed
- * by the cleanup that runs when the last session stops. */
+ * that carry no service id; no session owns such records, so wa_service_stop()
+ * frees them in its last-session sweep (and wa_peer_pool_reset() clears them
+ * at deinit). */
 wa_peer_rec_t *wa_peer_upsert(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN]);
 
 wa_peer_rec_t *wa_peer_find(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN]);

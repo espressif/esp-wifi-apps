@@ -72,8 +72,10 @@ static esp_err_t wa_start_nan_pairing(wa_peer_handle_t handle, wa_peer_rec_t *re
     }
     cfg.peer_svc_id = rec->peer_svc_id;
     memcpy(cfg.peer_nmi, rec->nmi, ETH_ALEN);
-    /* Optimistic: IN_PROGRESS also shields the slot from eviction while the
-     * driver call is in flight. Reverted below on failure. */
+    /* Set WA_PAIR_IN_PROGRESS before the driver call: the pool's eviction
+     * skips records whose pairing state is neither WA_PAIR_IDLE nor
+     * WA_PAIR_DONE, so the record survives while the call is in flight.
+     * Reverted on failure below. */
     rec->pairing_state = WA_PAIR_IN_PROGRESS;
     wa_peer_unlock();
 
@@ -127,13 +129,15 @@ esp_err_t wifi_aware_pairing_bootstrap_request(wa_peer_handle_t peer, wa_bootstr
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* The bootstrap event only carries service ids, so seed the peer's from
-     * the discovery record (own_svc_id is the record's pool key, set at
-     * allocation — never rewrite it). BOOTSTRAP_SENT is optimistic — it also
-     * shields the slot from eviction during the driver call — and is
-     * reverted on failure. */
+    /* The bootstrap events carry only service ids, so record the peer's now:
+     * the initiator's peer is the publisher, so peer_svc_id is its publish
+     * id. own_svc_id stays as wa_peer_upsert() set it — it is half of the
+     * (own_svc_id, NMI) lookup key. */
     rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
     rec->peer_svc_id = rec->publish_id;
+    /* WA_PAIR_BOOTSTRAP_SENT set before the request keeps the record safe
+     * from eviction during the driver call; reverted to WA_PAIR_IDLE if the
+     * request fails. */
     rec->pairing_state = WA_PAIR_BOOTSTRAP_SENT;
 
     req.inst_id = rec->own_svc_id;
@@ -269,9 +273,10 @@ esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer)
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* Verification runs on the cached NPK — no bootstrap, no credential.
-     * The initiator role and ids mirror the bootstrap-request seeding
-     * (own_svc_id is the pool key, set at allocation — never rewrite it). */
+    /* Verification uses the cached NPK: no bootstrap exchange, no
+     * credential. Set the same fields the bootstrap-request path sets — we
+     * initiate, the peer is the publisher, so peer_svc_id is its publish
+     * id. */
     rec->pairing_role = NAN_PAIRING_ROLE_INITIATOR;
     rec->peer_svc_id = rec->publish_id;
     wa_peer_unlock();
@@ -287,9 +292,10 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
     }
 
     if (evt->type == WIFI_NAN_NPBA_TYPE_REQUEST) {
-        /* Pairing window closed: reject new pairing attempts without
-         * involving the application (Apple model — a publisher not in
-         * pairing mode shall not accept new pairing). */
+        /* wa_sd_advertise_pairable() is false when the matched publish
+         * session was not advertised with a pairing security mode. The Apple
+         * Wi-Fi Aware guidelines say such a publisher must not accept new
+         * pairing, so reject here without notifying the application. */
         if (!wa_sd_advertise_pairable(evt->own_svc_id)) {
             ESP_LOGW(TAG, "Rejecting bootstrap request from "MACSTR": pairing window closed",
                      MAC2STR(evt->peer_nmi));
@@ -335,9 +341,11 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
         /* Initiator side: bootstrap exchange finished. */
         wa_peer_rec_t *rec = wa_peer_find(evt->own_svc_id, evt->peer_nmi);
         if (rec == NULL && evt->status == WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
-            /* BOOTSTRAP_SENT shields the record from eviction, but a session
-             * stop racing the exchange frees it regardless: re-seed it so the
-             * event carries a usable handle for wifi_aware_pairing_start(). */
+            /* No record found: eviction spares records in
+             * WA_PAIR_BOOTSTRAP_SENT, but a session stop frees them
+             * regardless of pairing state, so the record can be gone by the
+             * time the response arrives. Recreate it so the event carries a
+             * handle the app can pass to wifi_aware_pairing_start(). */
             rec = wa_peer_upsert(evt->own_svc_id, evt->peer_nmi);
             if (rec != NULL) {
                 wa_peer_lock();

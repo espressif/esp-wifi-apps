@@ -27,10 +27,11 @@
 
 static const char *TAG = "wa_service";
 
-/* The pairing flow follows CONFIG_WIFI_AWARE_PAIRING (off by default in
- * Android compat mode — a PIN-pairing credential would reject a
- * non-pairing peer's PMKID at NDP setup); without it the example
- * advertises passphrase-secured NDP. */
+/* The pairing flow is compiled when the component has pairing support
+ * (WA_PAIRING_SUPPORTED, from CONFIG_WIFI_AWARE_PAIRING — off by default in
+ * Android compat mode). A peer that does not support NAN pairing cannot
+ * complete a secured NDP against pairing-derived keys, so without pairing
+ * the example secures the datapath with a passphrase instead. */
 #define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
 
 /* Handle of the running advertise session (for stop). */
@@ -61,8 +62,10 @@ static void init_pairing_pin(void)
 }
 
 /* Incoming pairing request from a subscriber: accept the bootstrap and arm the
- * PIN credential so the subsequent PASN exchange can complete. The peer handle
- * from the event addresses the exchange end-to-end. */
+ * PIN credential so the subsequent PASN exchange can complete. evt->peer
+ * identifies this exchange in every later call: pass it to
+ * wifi_aware_pairing_bootstrap_response() and
+ * wifi_aware_pairing_set_credentials(). */
 static void bootstrap_indication_event_handler(void *arg, esp_event_base_t event_base,
                                                     int32_t event_id, void *event_data)
 {

@@ -179,7 +179,9 @@ typedef struct {
     void *user_ctx;                         /* Opaque pointer passed to the callback */
     uint32_t timeout;                       /* Discovery window in seconds (NAN subscribe TTL) */
     bool stop_on_first_match;               /* Deliver callback only for the first match */
-    bool first_match_delivered;             /* Whether the first match was already delivered */
+    bool first_match_delivered;             /* Set by nan_svc_match_event_handler() on the first
+                                             * callback delivery; with stop_on_first_match it makes
+                                             * later matches be ignored */
 } wa_service_ctx_t;
 
 /* Global Wi-Fi Aware context: information about our own NAN services */
@@ -279,7 +281,9 @@ static wa_service_ctx_t *wa_ctx_alloc(void)
     return ctx;
 }
 
-/* Release a session slot. The generation is preserved so the handle dies. */
+/* Release a session slot. gen is left in place so the next wa_ctx_alloc()
+ * increments it; handles issued for this occupant then no longer pass
+ * wa_session_lookup()'s generation check. */
 static void wa_ctx_release(wa_service_ctx_t *ctx)
 {
     portENTER_CRITICAL(&s_sess_lock);
@@ -292,8 +296,9 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx);
 /**
  * @brief Resolve our service context for an incoming event's own NAN instance id
  *
- * Matches the driver publish/subscribe id captured at service creation; the
- * role is a sanity filter (own instance ids share one namespace per device).
+ * Matches the publish/subscribe id the driver returned at service creation.
+ * The device numbers publish and subscribe instances from one shared range,
+ * so svc_id alone should be unique; the role check is defensive.
  *
  * @param svc_id Own publish/subscribe id from the event (0 never matches)
  * @param role   Expected role for this event
@@ -1219,11 +1224,13 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
 }
 
 /**
- * @brief Fill a public endpoint struct from a connected peer record
+ * @brief Fill a wa_endpoint_t from an address/port snapshot copied out of a
+ *        peer record under the pool lock
+ *
+ * This calls into esp_netif and so must run unlocked; by then the record may
+ * already be freed and reused, which is why it takes the copied values and
+ * not the record.
  */
-/* Takes an address/port snapshot copied under the pool lock, not the record
- * itself: this calls into esp_netif, so it must run unlocked, and by then the
- * record may have been freed and re-used. */
 static void wa_fill_endpoint(const ip6_addr_t *addr, uint16_t port, wa_endpoint_t *ep)
 {
     memset(ep, 0, sizeof(*ep));
@@ -1544,7 +1551,6 @@ void wa_sd_cleanup_resources(void)
         s_ctx.services[i].gen = gen;
     }
 
-    /* Free all peer records */
     wa_peer_pool_reset();
 
 #ifndef CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES
@@ -1830,7 +1836,7 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
         }
         wa_peer_unlock();
         if (sem != NULL) {
-            vSemaphoreDelete(sem);  /* lost the race; the slot's sem stands */
+            vSemaphoreDelete(sem);  /* another task installed rec->connect_sem first; drop ours */
         }
     }
     /* Drop any stale NDP signal from a previous attempt. */
@@ -2035,10 +2041,11 @@ static esp_err_t wa_build_pairing_txt(const wa_pairing_info_t *pinfo,
 #endif /* WA_PAIRING_SUPPORTED */
 
 /**
- * @brief Publish an advertise service entirely from its context
+ * @brief Call esp_wifi_nan_publish_service() using only fields already
+ *        stored in ctx
  *
- * All publish parameters derive from ctx state alone, so a future republish
- * path (e.g. runtime pairing-window toggling) can reuse it unchanged.
+ * Nothing is read from the caller's config, so a later republish (e.g. a
+ * future runtime pairing toggle) can reuse it unchanged.
  */
 static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
 {
@@ -2238,10 +2245,9 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
         ctx->pairing_info = *cfg->pairing_info;
         ctx->has_pairing_info = true;
     }
-    /* The pairing window follows the publish config: open for the session's
-     * lifetime when the service is pairable (plug-and-pair for headless
-     * devices), closed otherwise. Runtime toggling (Apple's temporary
-     * pairing mode) is future work. */
+    /* A session published with a pairing security mode accepts pairing for
+     * its whole lifetime; other sessions never do. Toggling this at runtime
+     * (as Apple's pairing mode does) is not implemented yet. */
     ctx->pairing_mode_active = (ctx->security.mode == WA_SEC_PIN_PAIRING ||
                                 ctx->security.mode == WA_SEC_BOTH_PWD_PIN_PAIRING);
 
@@ -2263,7 +2269,9 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
 bool wa_sd_advertise_pairable(uint8_t own_svc_id)
 {
     wa_service_ctx_t *ctx = wa_ctx_resolve(own_svc_id, WA_ROLE_ADVERTISE);
-    /* Unknown session: don't block (subscriber-side exchanges resolve no ctx) */
+    /* On subscriber-side exchanges own_svc_id is our subscribe id, so the
+     * WA_ROLE_ADVERTISE resolve above finds no session. Treat that as
+     * pairable instead of refusing the request. */
     return (ctx == NULL) || ctx->pairing_mode_active;
 }
 #endif
@@ -2314,7 +2322,9 @@ static esp_err_t wa_service_stop(wa_service_ctx_t *ctx)
     esp_err_t ret = ESP_OK;
 
     if (svc_id != 0) {
-        uint8_t id = svc_id;    /* search by id */
+        /* esp_wifi_nan_get_own_svc_info() takes its id argument as in/out
+         * and may write through it, so pass a copy and keep svc_id intact. */
+        uint8_t id = svc_id;
         in_stack = (esp_wifi_nan_get_own_svc_info(&id, svc_name, &num_peers) == ESP_OK);
     }
     if (!in_stack) {

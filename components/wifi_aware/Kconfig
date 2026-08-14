@@ -5,10 +5,10 @@ menu "Wi-Fi Aware Configuration"
         default WIFI_AWARE_COMPAT_DEFAULT
         help
             Target peer OS for Wi-Fi Aware interop, applied component-wide at
-            wifi_aware_init(). Android peers require the GSP bit in the
-            Service Descriptor Attribute and support neither NAN pairing nor
-            group keys: selecting Android compiles out this component's
-            pairing support (even when ESP_WIFI_NAN_PAIRING is enabled) and
+            wifi_aware_init(). Android peers use a different service-discovery
+            encoding and most do not support NAN pairing. Selecting Android
+            adapts the discovery encoding, defaults WIFI_AWARE_PAIRING to off
+            (it can still be enabled for peers that do support pairing), and
             secures datapaths with a passphrase instead.
 
         config WIFI_AWARE_COMPAT_DEFAULT

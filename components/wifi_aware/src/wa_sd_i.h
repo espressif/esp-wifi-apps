@@ -51,9 +51,10 @@ void wa_sd_api_unlock(void);
 void wa_pairing_register_nan_callbacks(void);
 void wa_pairing_unregister_nan_callbacks(void);
 
-/* True when the advertise session owning own_svc_id currently accepts new
- * pairing (its pairing window is open). Unknown sessions return true so
- * subscriber-side exchanges are never blocked. Defined in wa_sd.c. */
+/* True when the advertise session owning own_svc_id was published with a
+ * pairing security mode (it accepts new pairing). Ids that resolve no
+ * advertise session return true: subscriber-side exchanges have no publish
+ * session to check and must never be blocked. Defined in wa_sd.c. */
 bool wa_sd_advertise_pairable(uint8_t own_svc_id);
 
 /**

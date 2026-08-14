@@ -31,10 +31,11 @@
 
 static const char *TAG = "wa_service";
 
-/* The pairing flow follows CONFIG_WIFI_AWARE_PAIRING (off by default in
- * Android compat mode — a PIN-pairing credential would fail PMKID
- * validation against a non-pairing peer at NDP setup); without it the
- * example falls back to passphrase-secured NDP. */
+/* The pairing flow is compiled when the component has pairing support
+ * (WA_PAIRING_SUPPORTED, from CONFIG_WIFI_AWARE_PAIRING — off by default in
+ * Android compat mode). A peer that does not support NAN pairing cannot
+ * complete a secured NDP against pairing-derived keys, so without pairing
+ * the example secures the datapath with a passphrase instead. */
 #define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
 
 /* Handle of the matched peer — the single identifier used across discovery,
@@ -90,8 +91,9 @@ static void bootstrap_completed_event_handler(void *arg, esp_event_base_t event_
     }
 
     ESP_LOGI(TAG, "Starting pairing");
-    /* The bootstrap may have re-seeded the peer record, so the event's
-     * handle supersedes the one latched at discovery. */
+    /* The peer record latched at discovery may have been freed (session stop
+     * racing the exchange) and recreated when the bootstrap response arrived.
+     * The event carries the current handle, so update the latch. */
     s_peer = evt->peer;
     wa_pairing_cred_t cred = { .pincode = s_pairing_pin };
     esp_err_t err = wifi_aware_pairing_start(evt->peer, &cred);
@@ -199,7 +201,6 @@ static void wifi_aware_discovery_callback(wa_session_handle_t session, wa_peer_h
              info->pairing_setup_enabled, info->caching_enabled, info->already_paired);
 #endif
 
-    /* Latch the opaque handle — the only identifier needed from here on. */
     s_peer = peer;
 
 #if EXAMPLE_PAIRING_FLOW_ENABLED
@@ -307,9 +308,9 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
 
     /* Discovery/pairing run asynchronously via the event handlers above; block
      * here (this is a normal task, not the event loop) until they signal the
-     * peer is ready to resolve or the attempt has failed. The finite take
-     * bounds the no-publisher case and a stalled pairing so the loop can
-     * retry instead of hanging forever. */
+     * peer is ready to resolve or the attempt has failed. Wait with a
+     * timeout: if no publisher appears or pairing stalls, return an error so
+     * the caller's connect loop can retry instead of blocking forever. */
     if (xSemaphoreTake(s_connect_sem, pdMS_TO_TICKS(60000)) != pdTRUE) {
         ESP_LOGE(TAG, "Timed out waiting for discovery/pairing");
         return ESP_ERR_TIMEOUT;
@@ -382,9 +383,10 @@ esp_err_t example_wifi_aware_stop(void)
     return ret;
 }
 
-/* Guarded by the raw pairing config (not EXAMPLE_PAIRING_FLOW_ENABLED): pair_button.c
- * links against this whenever pairing is compiled in, including Android-compat
- * builds, where the button still restarts the service (nothing to re-pair). */
+/* Guarded by CONFIG_ESP_WIFI_NAN_PAIRING, not EXAMPLE_PAIRING_FLOW_ENABLED,
+ * matching the declaration guard in example_wifi_aware.h. The only caller is
+ * pair_button.c, compiled only when CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+ * is enabled (which requires the component's CONFIG_WIFI_AWARE_PAIRING). */
 #if CONFIG_ESP_WIFI_NAN_PAIRING
 void example_wifi_aware_request_pairing(void)
 {

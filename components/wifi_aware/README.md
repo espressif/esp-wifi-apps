@@ -9,11 +9,12 @@ connection.
 
 Everything is keyed by two opaque handles:
 
-- `wa_peer_handle_t` — one discovered/pairing/connected peer, valid for one
-  *encounter*: from discovery (or an incoming bootstrap request) until the
-  peer is lost. `WA_EVENT_PEER_LOST` announces every invalidation (session
-  stop, eviction under peer-pool pressure) except `wifi_aware_deinit()`,
-  which invalidates everything silently. The same
+- `wa_peer_handle_t` — one discovered/pairing/connected peer. A handle is
+  valid from the moment the peer is reported (discovery callback, or
+  `WA_EVENT_BOOTSTRAP_INDICATION` for an inbound request) until
+  `WA_EVENT_PEER_LOST` for that handle, which announces every invalidation
+  (session stop, eviction under peer-pool pressure) except
+  `wifi_aware_deinit()`, which invalidates everything silently. The same
   handle is used across the whole lifecycle: discovery → pairing →
   connection → teardown. Handles are never persisted; after the peer rotates
   its randomized MAC or either side restarts, rediscovery yields a new handle.
@@ -33,9 +34,10 @@ handle addressing that service instance on the peer — connecting through one
 handle never targets the other session's service. NAN pairing remains
 device-level (one cached credential serves all of a device's handles).
 
-Durable identity exists only for peers that support NPK/NIK caching: after
-pairing once, such a peer is re-identified on any later encounter via the NAN
-Identity Resolution Attribute (NIRA) and delivered with `already_paired`
+Durable identity exists only for peers that support NPK/NIK caching. If the
+same device is reported again later, it gets a new handle — but after pairing
+once, such a peer is re-identified via the NAN Identity Resolution Attribute
+(NIRA) and delivered with `already_paired`
 set — reconnect with `wifi_aware_pairing_verify()` + `wifi_aware_connect()`,
 no names involved. Names (`instance_name`, `pairingName`) are read-only
 attributes in `wa_peer_info_t`, never lookup keys.
@@ -78,11 +80,14 @@ Whether an advertise session accepts new pairing follows its publish config:
 
 - **Pairable** (advertised with `WA_SEC_PIN_PAIRING` or
   `WA_SEC_BOTH_PWD_PIN_PAIRING` — plug-and-pair for headless devices): the
-  TXT device info (`vendorName`/`modelName`/`pairingName`) is in the SSI and
-  DCEA Pairing Setup = 1; new peers may bootstrap.
+  device info from `wa_publish_cfg_t.pairing_info` (`vendor_name`,
+  `model_name`, `pairing_name`) is carried in the service-specific info
+  (SSI), the Pairing Setup bit of the Device Capability Extension Attribute
+  (DCEA) is set, and new peers may send bootstrap requests.
 - **Non-pairable**: no device-identifying info on the air, Pairing Setup = 0,
-  and the component silently auto-rejects incoming bootstrap requests (no
-  event — a non-pairable device is silent). Previously paired peers still
+  and the component rejects incoming bootstrap requests itself and raises no
+  `WA_EVENT_BOOTSTRAP_INDICATION`, so an application that did not opt into
+  pairing never sees one. Previously paired peers still
   reconnect via NIRA recognition + `wifi_aware_pairing_verify()`, since
   NPK/NIK caching stays advertised.
 
@@ -101,7 +106,8 @@ session's lifetime.
 
 - **Zero-configuration networking**: no AP, no router, no internet
 - **Opaque peer handles**: one identifier across discovery, pairing,
-  connection and teardown; stale handles fail safely
+  connection and teardown; calls on a stale handle return
+  `ESP_ERR_NOT_FOUND` instead of acting on a different peer
 - **NAN pairing**: PIN-code bootstrap, PASN pairing, NPK/NIK caching with
   NVS persistence and PASN verification for instant re-authentication
 - **DNS-SD compatible**: service type / instance / TXT / SRV semantics over
@@ -140,10 +146,12 @@ const wa_dp_security_cfg_t security = {
     .pairing = { .caching_enabled = true },
 };
 const wa_publish_cfg_t pub_cfg = {
-    .instance_name = "My Service",     /* local identity; not sent in the SSI */
+    .instance_name = "My Service",     /* kept local; this component never transmits it
+                                          (Apple guideline: no device-identifying info on air) */
     .service_type  = "myservice",
     .proto         = WA_PROTO_UDP,
-    .port          = 3333,             /* SRV data, delivered at datapath setup */
+    .port          = 3333,             /* port the service listens on; the subscriber receives
+                                          it as wa_endpoint_t.port when the datapath comes up */
     .security      = &security,
 };
 wa_session_handle_t session;
@@ -201,8 +209,8 @@ DCEA capability bits) are available any time via
 
 ## Requirements
 
-- ESP-IDF >= 6.0 (compatibility modes and group management protection need
-  >= 6.1)
+- ESP-IDF >= 6.0 (the `CONFIG_WIFI_AWARE_COMPAT_MODE` choices and protected
+  NAN group frames need >= 6.1)
 - Wi-Fi NAN enabled (`CONFIG_ESP_WIFI_NAN_SYNC_ENABLE=y`)
 - IPv6 enabled (`CONFIG_LWIP_IPV6=y`)
 - Pairing: `CONFIG_ESP_WIFI_NAN_PAIRING=y`; secured NDP:
