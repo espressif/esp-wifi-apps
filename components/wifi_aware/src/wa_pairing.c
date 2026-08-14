@@ -329,9 +329,9 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
         /* Initiator side: bootstrap exchange finished. */
         wa_peer_rec_t *rec = wa_peer_find_by_nmi(evt->peer_nmi);
         if (rec == NULL && evt->status == WIFI_NAN_PAIRING_STATUS_ACCEPTED) {
-            /* The record can be gone (pool churn) while the exchange was in
-             * flight: re-seed it so the event carries a usable handle for
-             * wifi_aware_pairing_start(). */
+            /* BOOTSTRAP_SENT shields the record from eviction, but a session
+             * stop racing the exchange frees it regardless: re-seed it so the
+             * event carries a usable handle for wifi_aware_pairing_start(). */
             rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
             if (rec != NULL) {
                 wa_peer_lock();
