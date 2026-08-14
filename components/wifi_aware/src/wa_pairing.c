@@ -305,8 +305,14 @@ static void wa_bootstrap_cb(const wifi_nan_bootstrap_event_t *evt)
          * this publisher never saw the peer before). */
         wa_peer_rec_t *rec = wa_peer_upsert_by_nmi(evt->peer_nmi);
         if (rec == NULL) {
-            ESP_LOGE(TAG, "No peer slot for bootstrap request from "MACSTR,
+            ESP_LOGE(TAG, "No peer slot for bootstrap request from "MACSTR", rejecting",
                      MAC2STR(evt->peer_nmi));
+            wifi_nan_pairing_bootstrapping_resp_t resp = {0};
+            resp.inst_id = evt->own_svc_id;
+            resp.peer_inst_id = evt->peer_svc_id;
+            memcpy(resp.peer_mac, evt->peer_nmi, ETH_ALEN);
+            resp.status = WIFI_NAN_PAIRING_STATUS_REJECTED;
+            esp_wifi_nan_bootstrap_response(&resp);
             return;
         }
         wa_peer_lock();
