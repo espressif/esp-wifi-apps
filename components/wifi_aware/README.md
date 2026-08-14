@@ -109,9 +109,10 @@ session's lifetime.
   returned from `wifi_aware_connect()`
 - **Peer-platform compatibility modes**: Android and iOS peers, selected
   component-wide via the `CONFIG_WIFI_AWARE_COMPAT_MODE` Kconfig choice
-  (menuconfig → Wi-Fi Aware Configuration). Android peers do not support NAN
-  pairing, so Android mode compiles pairing out and datapaths use
-  passphrase-secured NDP instead
+  (menuconfig → Wi-Fi Aware Configuration). NAN pairing support is the
+  separate `CONFIG_WIFI_AWARE_PAIRING` option; it defaults off in Android
+  mode (most Android peers do not support pairing — datapaths use
+  passphrase-secured NDP instead) but can be enabled for peers that do
 
 ## Supported Targets
 

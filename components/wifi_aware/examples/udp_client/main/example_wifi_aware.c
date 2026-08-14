@@ -31,11 +31,10 @@
 
 static const char *TAG = "wa_service";
 
-/* Peer-platform compatibility is the component-wide Kconfig choice
- * (CONFIG_WIFI_AWARE_COMPAT_MODE). Android compat mode compiles pairing out
- * of the component (WA_PAIRING_SUPPORTED = 0) — a PIN-pairing credential
- * would fail PMKID validation at NDP setup — so the example falls back to
- * passphrase-secured NDP automatically. */
+/* The pairing flow follows CONFIG_WIFI_AWARE_PAIRING (off by default in
+ * Android compat mode — a PIN-pairing credential would fail PMKID
+ * validation against a non-pairing peer at NDP setup); without it the
+ * example falls back to passphrase-secured NDP. */
 #define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
 
 /* Handle of the matched peer — the single identifier used across discovery,
