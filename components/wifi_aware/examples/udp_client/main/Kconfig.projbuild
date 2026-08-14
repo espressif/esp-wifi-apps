@@ -18,14 +18,14 @@ menu "Example Configuration"
         int "Static pairing PIN (6 digits)"
         range 0 999999
         default 0
-        depends on ESP_WIFI_NAN_PAIRING && !WIFI_AWARE_COMPAT_ANDROID
+        depends on WIFI_AWARE_PAIRING
         help
             6-digit PIN used for NAN pairing. Must match the PIN shown on the
             publisher.
 
     config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         bool "Persist NAN pairing credentials to NVS"
-        depends on ESP_WIFI_NAN_PAIRING && !WIFI_AWARE_COMPAT_ANDROID
+        depends on WIFI_AWARE_PAIRING
         default y
         help
             Cache peer NIK/NPK to NVS so pairing survives a reboot. Also enables

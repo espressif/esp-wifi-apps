@@ -21,6 +21,18 @@ menu "Wi-Fi Aware Configuration"
             bool "Android"
     endchoice
 
+    config WIFI_AWARE_PAIRING
+        bool "NAN pairing support"
+        depends on ESP_WIFI_NAN_PAIRING
+        default n if WIFI_AWARE_COMPAT_ANDROID
+        default y
+        help
+            Build the NAN pairing flows (bootstrap, PASN, credential caching)
+            into the component. Defaults off in Android compatibility mode,
+            where datapaths are passphrase-secured instead — most Android
+            peers do not support NAN pairing — but it can be enabled for
+            peers that do (e.g. Galaxy S25).
+
     config WIFI_AWARE_MAX_PEERS
         int "Maximum concurrent peer records"
         range 1 255

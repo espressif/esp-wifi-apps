@@ -16,7 +16,7 @@ menu "Example Configuration"
     config EXAMPLE_PAIRING_NAME
         string "Pairing name"
         default "My ESP"
-        depends on ESP_WIFI_NAN_PAIRING && !WIFI_AWARE_COMPAT_ANDROID
+        depends on WIFI_AWARE_PAIRING
         help
             Pairing alias advertised to peers (max 15 characters).
 
@@ -36,7 +36,7 @@ menu "Example Configuration"
 
     choice EXAMPLE_NAN_PAIRING_PIN_MODE
         prompt "NAN pairing PIN mode"
-        depends on ESP_WIFI_NAN_PAIRING && !WIFI_AWARE_COMPAT_ANDROID
+        depends on WIFI_AWARE_PAIRING
         default EXAMPLE_NAN_PAIRING_PIN_STATIC
         help
             Static uses a fixed PIN from menuconfig. Dynamic generates a random
@@ -53,13 +53,13 @@ menu "Example Configuration"
         int "Static pairing PIN (6 digits)"
         range 0 999999
         default 0
-        depends on ESP_WIFI_NAN_PAIRING && EXAMPLE_NAN_PAIRING_PIN_STATIC
+        depends on WIFI_AWARE_PAIRING && EXAMPLE_NAN_PAIRING_PIN_STATIC
         help
             6-digit PIN used for NAN pairing when static PIN mode is selected.
 
     config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         bool "Persist NAN pairing credentials to NVS"
-        depends on ESP_WIFI_NAN_PAIRING && !WIFI_AWARE_COMPAT_ANDROID
+        depends on WIFI_AWARE_PAIRING
         default y
         help
             Cache peer NIK/NPK to NVS so pairing survives a reboot. Also enables

@@ -73,11 +73,11 @@ extern "C" {
 #define WA_SECURE_NDP_SUPPORTED  0
 #endif
 
-/* Android peers do not support NAN pairing: Android compat mode
- * (CONFIG_WIFI_AWARE_COMPAT_ANDROID) compiles pairing out even when
- * CONFIG_ESP_WIFI_NAN_PAIRING is enabled, and datapaths use
- * passphrase-secured NDP instead. */
-#if defined(CONFIG_ESP_WIFI_NAN_PAIRING) && !defined(CONFIG_WIFI_AWARE_COMPAT_ANDROID)
+/* NAN pairing support follows the component option CONFIG_WIFI_AWARE_PAIRING
+ * (requires CONFIG_ESP_WIFI_NAN_PAIRING). It defaults off in Android compat
+ * mode — most Android peers do not support pairing and datapaths use a
+ * passphrase-secured NDP instead — but can be enabled for peers that do. */
+#ifdef CONFIG_WIFI_AWARE_PAIRING
 #define WA_PAIRING_SUPPORTED     1
 #else
 #define WA_PAIRING_SUPPORTED     0
@@ -179,7 +179,8 @@ typedef enum {
  */
 typedef enum {
     WA_BOOTSTRAP_NONE = 0,  /**< No compatible bootstrap method was negotiated with the peer */
-    WA_BOOTSTRAP_PINCODE,   /**< 6-digit PIN code (peer displays, we type it via keypad) */
+    WA_BOOTSTRAP_PINCODE,   /**< Numeric PIN code, up to 6 digits (peer displays, we type it
+                                 via keypad). Some Android peers may use 4-digit PINs. */
 } wa_bootstrap_method_t;
 
 #if WA_SECURE_NDP_SUPPORTED
@@ -203,13 +204,14 @@ typedef enum {
 } wa_pairing_status_t;
 
 #if WA_PAIRING_SUPPORTED
-/** Valid range for a pairing PIN (6-digit code, leading zeros allowed) */
+/** Valid range for a pairing PIN (up to 6 digits, leading zeros allowed —
+ *  4-digit Android-style PINs are within range) */
 #define WA_PAIRING_PIN_MIN  0
 #define WA_PAIRING_PIN_MAX  999999
 
 /** @brief Pairing credential */
 typedef union {
-    uint32_t pincode;       /**< 6-digit PIN in range WA_PAIRING_PIN_MIN..WA_PAIRING_PIN_MAX */
+    uint32_t pincode;       /**< Numeric PIN in range WA_PAIRING_PIN_MIN..WA_PAIRING_PIN_MAX */
 } wa_pairing_cred_t;
 
 /**
