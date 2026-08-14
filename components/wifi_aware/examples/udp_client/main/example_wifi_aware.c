@@ -91,6 +91,9 @@ static void bootstrap_completed_event_handler(void *arg, esp_event_base_t event_
     }
 
     ESP_LOGI(TAG, "Starting pairing");
+    /* The bootstrap may have re-seeded the peer record (pool churn), so the
+     * event's handle supersedes the one latched at discovery. */
+    s_peer = evt->peer;
     wa_pairing_cred_t cred = { .pincode = s_pairing_pin };
     esp_err_t err = wifi_aware_pairing_start(evt->peer, &cred);
     if (err != ESP_OK) {
@@ -152,6 +155,7 @@ static void pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     }
 
     ESP_LOGI(TAG, "Pairing complete, ready to resolve datapath");
+    s_peer = evt->peer;
     signal_connect_result(ESP_OK);
 }
 #endif /* EXAMPLE_PAIRING_FLOW_ENABLED */
