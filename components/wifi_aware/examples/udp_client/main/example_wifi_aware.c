@@ -366,6 +366,16 @@ esp_err_t example_wifi_aware_stop(void)
         ESP_LOGW(TAG, "wifi_aware_deinit failed: %s", esp_err_to_name(deinit_ret));
     }
 
+    esp_event_handler_unregister(WA_EVENT, WA_EVENT_DATAPATH_DISCONNECTED,
+                                 &peer_lifecycle_handler);
+    esp_event_handler_unregister(WA_EVENT, WA_EVENT_PEER_LOST, &peer_lifecycle_handler);
+#if EXAMPLE_PAIRING_FLOW_ENABLED
+    esp_event_handler_unregister(WA_EVENT, WA_EVENT_PAIRING_CONFIRMED,
+                                 &pairing_confirm_handler);
+    esp_event_handler_unregister(WA_EVENT, WA_EVENT_BOOTSTRAP_COMPLETED,
+                                 &bootstrap_completed_event_handler);
+#endif
+
     return ret;
 }
 
