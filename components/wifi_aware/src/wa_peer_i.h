@@ -5,20 +5,21 @@
  *
  * Internal peer-record pool for Wi-Fi Aware.
  *
- * Peers live in a fixed pool of wa_peer_rec_t slots addressed by the public
- * generation-validated handle: handle = (gen << 8) | (slot + 1). Allocating
- * a slot bumps its generation, so a stale handle never aliases a newer
- * peer — lookup simply fails. Handle 0 (WA_PEER_NONE) is never valid.
- * Only the low 24 bits of the generation fit the handle, so both encode and
- * compare go through WA_HANDLE_GEN_MASK — a counter passing 2^24 wraps
- * instead of invalidating its slot forever.
+ * Peers live in a fixed pool of wa_peer_rec_t slots. The public handle
+ * encodes the slot plus a per-slot generation counter:
+ * handle = (gen << 8) | (slot + 1). Every allocation bumps the generation,
+ * so a handle from before the slot was reused no longer matches — looking
+ * it up just fails, it can never reach the wrong peer. Handle 0
+ * (WA_PEER_NONE) is never valid. The handle has room for 24 generation
+ * bits, so encoding and comparison both mask with WA_HANDLE_GEN_MASK;
+ * a counter growing past 2^24 simply wraps around.
  *
- * Records are keyed by (own_svc_id, NMI) through wa_peer_upsert(), the single
- * allocation entry point for the service-match, bootstrap-indication, NDP and
- * already-paired-rematch paths: one record per peer PER local session, so a
- * device matched by two of our sessions yields two independent records and
- * handles. Driver events that carry no service id resolve through the
- * wa_peer_find_by_ndp / wa_peer_find_*_by_nmi helpers instead.
+ * Records are keyed by (own_svc_id, NMI) and created only through
+ * wa_peer_upsert() — from the service-match, bootstrap-indication, NDP and
+ * already-paired-rematch paths. The key means one record per peer PER local
+ * session: a device matched by two of our sessions gets two records and two
+ * handles. Driver events that carry no service id find their record through
+ * the wa_peer_find_by_ndp / wa_peer_find_*_by_nmi helpers instead.
  *
  * Not for use by application code.
  */
@@ -112,17 +113,19 @@ wa_peer_handle_t wa_peer_handle(const wa_peer_rec_t *rec);
 wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle);
 
 /* Pool spinlock, for lookup-and-mutate sequences on app tasks: a bare
- * wa_peer_lookup() result can be freed and the slot re-generationed at any
- * point after it returns. Take the lock, re-lookup (validates gen exactly),
- * mutate/copy, release. Never call into the driver or block while held. */
+ * wa_peer_lookup() result can be freed — and its slot handed to a new peer —
+ * at any point after it returns. So: take the lock, look the handle up again
+ * (that re-checks the generation), mutate or copy, release. Never call into
+ * the driver or block while holding it. */
 void wa_peer_lock(void);
 void wa_peer_unlock(void);
 
 /* Allocation / dedup, keyed by (own_svc_id, nmi). Returns the existing record
  * for this key or a fresh zeroed one (identity fields set, gen bumped). NULL
  * when the pool is exhausted and nothing is evictable (all peers connected or
- * mid-pairing). own_svc_id 0 is a valid key for records seeded by events that
- * carry no service id; such orphans die in the no-session sweep. */
+ * mid-pairing). own_svc_id 0 is a valid key for records created by events
+ * that carry no service id; no session owns such records, so they are freed
+ * by the cleanup that runs when the last session stops. */
 wa_peer_rec_t *wa_peer_upsert(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN]);
 
 wa_peer_rec_t *wa_peer_find(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN]);

@@ -382,12 +382,12 @@ static void wa_pairing_confirm_handler(void *arg, esp_event_base_t event_base,
     }
     wifi_event_nan_pairing_complete_t *evt = (wifi_event_nan_pairing_complete_t *)event_data;
 
-    /* The confirm event carries no service id, and pairing is a device-level
-     * exchange. Resolve and stamp in one critical section: the record with an
-     * exchange in flight is the one this confirm belongs to; with none (the
-     * driver runs responder-side verification with no app exchange), a
-     * NIRA-recognized record of the device on success only. Failures never
-     * touch a record that had no exchange in flight. */
+    /* The confirm event only tells us which device, not which service, and
+     * pairing is a device-level exchange. If some record for this device has
+     * a pairing exchange in flight, the confirm belongs to it. If none does,
+     * this is the driver's automatic responder-side verification: on success,
+     * credit a record the driver recognized via NIRA; on failure, touch
+     * nothing — a record that took part in no exchange must not be reset. */
     wa_peer_handle_t handle = WA_PEER_NONE;
     wa_peer_lock();
     wa_peer_rec_t *rec = NULL;

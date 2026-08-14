@@ -102,15 +102,16 @@ extern "C" {
  * Valid for one encounter (see the identity model in the file header). A
  * stale handle is safe to use: every API returns ESP_ERR_NOT_FOUND for it.
  *
- * @note A handle names a peer AS SEEN BY ONE SESSION: the same physical
- *       device matched by two of our sessions (e.g. it publishes two services
- *       we both subscribe to) yields two independent handles, each addressing
- *       that service instance. The pairing credential itself is device-level
- *       (cached once per device), but all pairing STATE is per handle:
- *       pairing via handle A does not set already_paired/paired on sibling
- *       handle B, and wifi_aware_pairing_verify(B) is accepted only once B's
- *       own encounter was NIRA-recognized — i.e. after the device is
- *       rediscovered through B's session.
+ * @note Handles are per session. If two of our sessions match the same
+ *       physical device (say it publishes two services and we subscribe to
+ *       both), each session gets its own handle for it, and each handle
+ *       connects to its own service on that device. Pairing credentials
+ *       belong to the device as a whole — pair once and every handle's
+ *       datapath can use the cached keys — but pairing *status* is tracked
+ *       per handle: pairing through one handle does not mark the other as
+ *       already_paired, and wifi_aware_pairing_verify() accepts a handle
+ *       only after that handle's own session has rediscovered the device
+ *       (which is when the driver recognizes it via NIRA).
  */
 typedef uint32_t wa_peer_handle_t;
 #define WA_PEER_NONE    ((wa_peer_handle_t)0)   /**< Never a valid handle */

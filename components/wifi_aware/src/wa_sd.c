@@ -1185,8 +1185,10 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
         return;
     }
 
-    /* The accept is on the air: stamp the ndp_id (making the slot busy) only
-     * now, so no failure path above can pin the record forever. */
+    /* Store the ndp_id only now that the accept has actually been sent. A
+     * record with an ndp_id counts as busy (never evicted), so storing it
+     * earlier would leave the slot stuck forever if an error path above
+     * returned without sending the response. */
     wa_peer_lock();
     if (wa_peer_lookup(handle) == rec) {
         rec->ndp_id = evt->ndp_id;
@@ -1750,8 +1752,8 @@ static esp_err_t wa_send_ndp_request(wa_peer_rec_t *rec, wa_peer_handle_t peer)
         return ESP_ERR_NOT_FOUND;
     }
     ndp_req.pub_id = rec->publish_id;
-    /* Peer publish ids are per-peer namespaces and collide across peers (each
-     * device numbers its own instances); the NMI is what selects the peer. */
+    /* Each device numbers its own publish instances, so the same publish id
+     * can appear on different devices — the MAC is what picks the device. */
     memcpy(ndp_req.peer_mac, rec->nmi, ETH_ALEN);
     rec->connect_pending = true;
     rec->connect_status = -1;
@@ -2250,9 +2252,9 @@ bool wa_sd_advertise_pairable(uint8_t own_svc_id)
 }
 #endif
 
-/* The single WA_EVENT post point (see wa_peer_i.h): bounded wait so a full
- * default-loop queue degrades to a dropped notification, never a wedged
- * poster — the handler paths post from the loop's own task. */
+/* Every WA_EVENT post goes through here (see wa_peer_i.h). Most posts run on
+ * the default event loop's own task, so waiting forever on a full queue would
+ * deadlock the loop — wait briefly, then drop the event and log it. */
 void wa_post_event(int32_t id, const void *data, size_t size)
 {
     if (esp_event_post(WA_EVENT, id, (void *)data, size, pdMS_TO_TICKS(2000)) != ESP_OK) {
