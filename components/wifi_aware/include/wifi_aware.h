@@ -390,10 +390,12 @@ typedef struct {
                                      Never sent in publish SDFs; it is delivered to a peer during
                                      datapath setup (NDP-response SSI, or Follow-up for legacy
                                      peers) and surfaces there as wa_endpoint_t::port. */
-    uint32_t ttl_sec;           /**< Advertisement lifetime in seconds; 0 = no limit. Bounds
-                                     the on-air publish activity (NAN publish TTL); the
-                                     session itself stays valid until
-                                     wifi_aware_advertise_stop() is called. */
+    uint32_t ttl_sec;           /**< Advertisement lifetime in seconds; 0 = no limit. Meant to
+                                     bound the on-air publish activity (NAN publish TTL), but
+                                     NOT YET IMPLEMENTED: the driver ignores the TTL in
+                                     synchronized (NAN-sync) discovery, so the publish runs
+                                     until wifi_aware_advertise_stop() regardless of this
+                                     value. The session handle is unaffected either way. */
     const wa_dp_security_cfg_t *security;   /**< Datapath security; NULL for open */
     const wa_pairing_info_t *pairing_info;  /**< Pairing identity for the TXT record; NULL if unused.
                                                  Ignored when pairing is disabled. A session whose
@@ -413,10 +415,12 @@ typedef struct {
     const char *service_type;   /**< Service type to look for, max 15 chars, without leading underscore */
     const char *service_subtype;/**< Optional subtype label; NULL if unused */
     wa_proto_t proto;           /**< Transport protocol (WA_PROTO_TCP or WA_PROTO_UDP) */
-    uint32_t timeout_sec;       /**< Discovery window in seconds; 0 = no limit. Bounds the
-                                     on-air subscribe activity (NAN subscribe TTL); the
-                                     session itself stays valid until
-                                     wifi_aware_discover_stop() is called. */
+    uint32_t ttl_sec;           /**< Discovery window in seconds; 0 = no limit. Meant to
+                                     bound the on-air subscribe activity (NAN subscribe TTL),
+                                     but NOT YET IMPLEMENTED: the driver ignores the TTL in
+                                     synchronized (NAN-sync) discovery, so the subscribe runs
+                                     until wifi_aware_discover_stop() regardless of this
+                                     value. The session handle is unaffected either way. */
     bool stop_on_first_match;   /**< Deliver the callback only for the first matched peer */
     wa_discovery_cb_t callback; /**< Invoked live for each newly matched peer */
     void *user_ctx;             /**< Passed through to the callback */

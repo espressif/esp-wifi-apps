@@ -21,8 +21,9 @@ Everything is keyed by two opaque handles:
 - `wa_session_handle_t` — one advertise (publish) or discover (subscribe)
   instance, returned by `wifi_aware_advertise()` / `wifi_aware_discover()`
   and used to stop it. `WA_EVENT_SESSION_STOPPED` fires on explicit stop.
-  A `ttl_sec`/`timeout_sec` only bounds the on-air publish/subscribe
-  activity; the session stays valid until explicitly stopped.
+  `ttl_sec` is meant to bound the on-air publish/subscribe activity but is
+  not yet implemented (the driver ignores the TTL in synchronized
+  discovery); today every session runs until explicitly stopped.
 
 One service name can be registered only once per device: advertising *and*
 discovering the same `service_type`/`proto` simultaneously is rejected by the
@@ -182,7 +183,7 @@ const wa_dp_security_cfg_t security = {   /* must match the publisher's mode */
 const wa_subscribe_cfg_t sub_cfg = {
     .service_type = "myservice",
     .proto        = WA_PROTO_UDP,
-    .timeout_sec  = 10,
+    .ttl_sec      = 10,
     .stop_on_first_match = true,
     .security     = &security,
     .callback     = on_match,

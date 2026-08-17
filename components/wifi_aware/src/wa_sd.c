@@ -1589,7 +1589,7 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
         return ESP_ERR_INVALID_ARG;
     }
     const wa_dp_security_cfg_t *security = cfg->security;
-    uint32_t timeout = cfg->timeout_sec;
+    uint32_t timeout = cfg->ttl_sec;
     wa_discovery_cb_t callback = cfg->callback;
 #if !WA_SECURE_NDP_SUPPORTED
     if (security != NULL && security->mode != WA_SEC_OPEN) {
@@ -1619,7 +1619,12 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
         .single_match_event = true,
         .datapath_reqd = 1,
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
-        .ttl = timeout, /* TTL in seconds */
+        /* TODO: the driver only honors ttl in NAN-USD mode; the NAN-sync
+         * discovery engine ignores it, so this subscribe never times out on
+         * its own. Pre-existing issue, on every IDF version. Fix by running
+         * an esp_timer for ttl_sec that cancels the subscribe, and fix
+         * the driver to honor (or reject) ttl in sync mode. */
+        .ttl = timeout,
 #endif
         .ssi = NULL,
         .ssi_len = 0,
@@ -2059,7 +2064,12 @@ static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
         .datapath_reqd = 1,
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
         .ndp_resp_needed = 1,
-        .ttl = ctx->ttl, /* TTL in seconds */
+        /* TODO: the driver only honors ttl in NAN-USD mode; the NAN-sync
+         * discovery engine ignores it, so this publish never times out on
+         * its own. Pre-existing issue, on every IDF version. Fix by running
+         * an esp_timer for ttl_sec that cancels the publish, and fix the
+         * driver to honor (or reject) ttl in sync mode. */
+        .ttl = ctx->ttl,
 #endif
     };
     strncpy(publish_cfg.service_name, ctx->service_name, sizeof(publish_cfg.service_name) - 1);
