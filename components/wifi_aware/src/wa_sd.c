@@ -813,15 +813,21 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name,
  * This creates the Service Specific Info for an SRV/AAAA response containing:
  * - Transport Port (port number)
  * - Service Name (DNS-SD service type)
+ * - SRV target hostname, when @p hostname is given (Android compat mode only —
+ *   callers pass NULL otherwise, matching the nameless-SSI rule for the other
+ *   modes). It rides in the Instance Name sub-attribute id, which in the SRV
+ *   context names the target host — the same slot our SRV parser reads a
+ *   foreign publisher's hostname from.
  *
  * @param service_name DNS-SD service name (e.g., "_ipp._tcp")
  * @param port Port number where service is listening
- * @param addr IPv6 address (currently unused, conveyed via NDI/IPv6 Link Local TLV)
+ * @param hostname SRV target hostname to include; NULL to omit
  * @param ssi_out Output buffer for SSI (caller must free)
  * @param ssi_len_out Output length of SSI
  * @return ESP_OK on success, error code otherwise
  */
 static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
+                                        const char *hostname,
                                         uint8_t **ssi_out, uint16_t *ssi_len_out)
 {
     if (service_name == NULL || ssi_out == NULL || ssi_len_out == NULL) {
@@ -833,6 +839,9 @@ static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
                        + strlen(service_name) + GSP_SUBATTR_HDR_LEN //Service Name sub-attr
                        + 2 + GSP_SUBATTR_HDR_LEN  //Transport Port sub-attr
                        + 1 + GSP_SUBATTR_HDR_LEN; //Transport Protocol sub-attr
+    if (hostname && hostname[0] != '\0')
+        ssi_len += strlen(hostname) + GSP_SUBATTR_HDR_LEN; //Hostname sub-attr
+
     uint8_t *ssi = calloc(1, ssi_len);
     if (ssi == NULL) {
         ESP_LOGE(TAG, "Failed to allocate SSI buffer");
@@ -854,11 +863,17 @@ static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
     ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_SERVICE_NAME,
                                service_name, strlen(service_name));
 
+    if (hostname && hostname[0] != '\0') {
+        ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_INSTANCE_NAME,
+                                   hostname, strlen(hostname));
+    }
+
     *ssi_out = ssi;
     *ssi_len_out = ssi_len;
 
-    ESP_LOGI(TAG, "Created SRV record SSI: service_name=%s, port=%u, len=%u",
-             service_name, port, ssi_len);
+    ESP_LOGI(TAG, "Created SRV record SSI: service_name=%s, port=%u, host=%s, len=%u",
+             service_name, port,
+             (hostname && hostname[0]) ? hostname : "(none)", ssi_len);
 
     return ESP_OK;
 }
@@ -1113,7 +1128,9 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
         /* Create and send SRV record */
         uint8_t *srv_ssi = NULL;
         uint16_t srv_ssi_len = 0;
-        esp_err_t ret = get_ssi_for_srv_record(pub_info->service_name, pub_info->port, &srv_ssi, &srv_ssi_len);
+        esp_err_t ret = get_ssi_for_srv_record(pub_info->service_name, pub_info->port,
+                                               WA_ANDROID_COMPAT ? pub_info->hostname : NULL,
+                                               &srv_ssi, &srv_ssi_len);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SRV record SSI");
             return;
@@ -1228,6 +1245,7 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
             ESP_LOGE(TAG, "No published service info for publish_id=%u, rejecting", evt->publish_id);
             accept = false;
         } else if (get_ssi_for_srv_record(pub_info->service_name, pub_info->port,
+                                          WA_ANDROID_COMPAT ? pub_info->hostname : NULL,
                                           &ssi, &ssi_len) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SSI for SRV record, rejecting");
             accept = false;
