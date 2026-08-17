@@ -1,0 +1,4 @@
+# Open NAN datapath (no passphrase, no pairing). idf-build-apps maps this
+# file to config name "default" -> build_<target>_default.
+# sdkconfig.defaults already enable NAN + IPv6.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y

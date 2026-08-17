@@ -1,0 +1,8 @@
+# PIN-pairing datapath (WA_SEC_PIN_PAIRING). Applied on top of
+# sdkconfig.defaults (open NAN). idf-build-apps config name "pairing"
+# -> build_<target>_pairing.
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_ESP_WIFI_NAN_SECURITY=y
+CONFIG_ESP_WIFI_NAN_PAIRING=y
+CONFIG_WIFI_AWARE_PAIRING=y

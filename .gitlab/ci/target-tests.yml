@@ -5,6 +5,10 @@
 # request only when it carries the "target_tests" label. This keeps regular MR
 # pipelines fast and avoids contending for the single hardware bench, while
 # still allowing on-demand HIL runs before merge.
+#
+# A single pytest invocation exercises all three datapath security configs
+# (pairing / password / default=open). The test parametrizes build_dir as
+# build_<target>_<config> from --target; do not pass --build-dir.
 
 target_test:udp_wifi_aware:
   stage: target_test
@@ -29,13 +33,12 @@ target_test:udp_wifi_aware:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)target_tests(,|$)/'
   script:
     - pip install -r components/wifi_aware/examples/requirements.txt
-    # requirements.txt pins esptool 4.x; v6.0 artifacts need esptool 5 flasher_args.
-    - pip install "esptool~=5.3"
+    # No --build-dir: pytest_generate_tests supplies build_esp32s2_<config>
+    # for pairing, password, and default.
     - pytest components/wifi_aware/examples/pytest_udp_wifi_aware.py
         --count 2
         --target esp32s2
         --port "/dev/esp-s2-dut0|/dev/esp-s2-dut1"
-        --build-dir build_esp32s2_default
         --erase-all y
         --junitxml=pytest-junit.xml
   artifacts:
