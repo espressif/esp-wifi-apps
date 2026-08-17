@@ -38,8 +38,9 @@
 #define ETH_ALEN 6
 #endif
 
-/* Documented public length limit (see wa_publish_cfg_t::instance_name) */
+/* Documented public length limits (see wa_publish_cfg_t) */
 #define WA_INSTANCE_NAME_MAX_LEN    63
+#define WA_SERVICE_SUBTYPE_MAX_LEN  15
 
 #define WA_MAX_PEERS CONFIG_WIFI_AWARE_MAX_PEERS
 _Static_assert(WA_MAX_PEERS <= 255, "slot + 1 must fit the handle's 8-bit slot field");
@@ -75,6 +76,9 @@ typedef struct wa_peer_rec {
     /* Discovery attributes (source of wa_peer_info_t snapshots) */
     char instance_name[WA_INSTANCE_NAME_MAX_LEN + 1];
     char service_name[32];
+    char service_subtype[WA_SERVICE_SUBTYPE_MAX_LEN + 1]; /* From the peer's SSI
+                                 * service name when it used the RFC 6763
+                                 * "_<subtype>._sub." form; "" otherwise. */
     char hostname[64];          /* Peer SRV target hostname when its record carried
                                  * one. Internal bookkeeping only — deliberately
                                  * NOT exposed through wa_peer_info_t. */

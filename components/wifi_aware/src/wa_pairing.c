@@ -59,8 +59,11 @@ static esp_err_t wa_start_nan_pairing(wa_peer_handle_t handle, wa_peer_rec_t *re
                                       uint8_t role, const wa_pairing_cred_t *cred,
                                       bool verify)
 {
-    ESP_LOGI(TAG, "Starting NAN pairing as %s (pincode=%06lu, verify=%d)",
+    ESP_LOGI(TAG, "Starting NAN pairing with "MACSTR" as %s (instance=%s, pairing_name=%s, pincode=%06lu, verify=%d)",
+             MAC2STR(rec->nmi),
              role == NAN_PAIRING_ROLE_INITIATOR ? "INITIATOR" : "RESPONDER",
+             rec->instance_name[0] ? rec->instance_name : "(none)",
+             rec->pairing_info.pairing_name[0] ? rec->pairing_info.pairing_name : "(none)",
              cred != NULL ? (unsigned long)cred->pincode : 0UL, verify);
 
     wifi_nan_pairing_config_t cfg = {0};

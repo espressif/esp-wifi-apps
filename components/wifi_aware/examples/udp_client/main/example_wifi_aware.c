@@ -93,7 +93,15 @@ static void bootstrap_completed_event_handler(void *arg, esp_event_base_t event_
         return;
     }
 
-    ESP_LOGI(TAG, "Starting pairing");
+    wa_peer_info_t info;
+    if (wifi_aware_peer_get_info(evt->peer, &info) == ESP_OK) {
+        ESP_LOGI(TAG, "Starting pairing with "MACSTR" (pairing_name=%s)",
+                 MAC2STR(info.nmi),
+                 info.pairing_info.pairing_name[0] ? info.pairing_info.pairing_name
+                                                   : "(none)");
+    } else {
+        ESP_LOGI(TAG, "Starting pairing");
+    }
     /* The peer record latched at discovery may have been freed (session stop
      * racing the exchange) and recreated when the bootstrap response arrived.
      * The event carries the current handle, so update the latch. */

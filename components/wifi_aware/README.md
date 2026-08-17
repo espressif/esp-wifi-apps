@@ -29,6 +29,34 @@ One service name can be registered only once per device: advertising *and*
 discovering the same `service_type`/`proto` simultaneously is rejected by the
 NAN stack.
 
+## Service names and matching
+
+Three different "names" exist, at three layers. Knowing which layer does
+what avoids most confusion about discovery:
+
+1. **`service_type` + `proto` (API input)** — what the application configures:
+   a bare label like `"ESP-Demo"` plus `WA_PROTO_UDP`/`WA_PROTO_TCP`.
+2. **DNS-SD service name (composed string)** — the component joins them as
+   `_<service_type>._<proto>`, e.g. `"_ESP-Demo._udp"` (RFC 6763 form). This
+   string is what gets handed to the Wi-Fi driver.
+3. **NAN Service ID (what the radio matches on)** — the driver computes the
+   first 6 bytes of SHA-256 over the *lowercased* service name (Wi-Fi Aware
+   spec v4.0 §5.1.5) and puts that ID in the Service Descriptor Attribute of
+   every publish/subscribe frame. Discovery matching is a byte-equality check
+   on this 6-byte ID — nothing else. Case-insensitivity comes from the
+   lowercasing (`"_ESP-Demo._udp"` and `"_esp-demo._udp"` hash identically);
+   the protocol participates in matching only because `._udp`/`._tcp` is part
+   of the hashed string.
+
+Everything textual that appears in the service-specific info (SSI) — the
+GSP Service Name sub-attribute, the instance name, the subtype, TXT
+records — is data *about* an already-matched service, for applications and
+humans. None of it is consulted for matching. In particular a
+`service_subtype` never enters the hash: a publisher advertising a subtype
+and a subscriber that specified none (or a different one) still match, and
+the subscriber's application filters on
+`wa_peer_info_t::service_subtype` if it cares.
+
 Peer records are kept per (session, device): if one peer device matches
 several concurrently running discover sessions, each session gets its own
 handle addressing that service instance on the peer — connecting through one
@@ -85,7 +113,9 @@ Whether an advertise session accepts new pairing follows its publish config:
   `model_name`, `pairing_name`) is carried in the service-specific info
   (SSI), the Pairing Setup bit of the Device Capability Extension Attribute
   (DCEA) is set, and new peers may send bootstrap requests.
-- **Non-pairable**: no device-identifying info on the air, Pairing Setup = 0,
+- **Non-pairable**: no pairing TXT info on the air (in Android compat mode the
+  DNS-SD identity — instance name, subtype — is still advertised so peer apps
+  can list services), Pairing Setup = 0,
   and the component rejects incoming bootstrap requests itself and raises no
   `WA_EVENT_BOOTSTRAP_INDICATION`, so an application that did not opt into
   pairing never sees one. Previously paired peers still
@@ -149,8 +179,9 @@ const wa_dp_security_cfg_t security = {
     .pairing = { .caching_enabled = true },
 };
 const wa_publish_cfg_t pub_cfg = {
-    .instance_name = "My Service",     /* kept local; this component never transmits it
-                                          (Apple guideline: no device-identifying info on air) */
+    .instance_name = "My Service",     /* advertised in the SSI only in Android compat mode
+                                          (peer apps list services by name there); Default and
+                                          iOS modes keep it local per the Apple guideline */
     .service_type  = "myservice",
     .proto         = WA_PROTO_UDP,
     .port          = 3333,             /* port the service listens on; the subscriber receives
