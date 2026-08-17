@@ -31,12 +31,15 @@
 
 static const char *TAG = "wa_service";
 
-/* The pairing flow is compiled when the component has pairing support
- * (WA_PAIRING_SUPPORTED, from CONFIG_WIFI_AWARE_PAIRING — off by default in
- * Android compat mode). A peer that does not support NAN pairing cannot
- * complete a secured NDP against pairing-derived keys, so without pairing
- * the example secures the datapath with a passphrase instead. */
-#define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
+/* CONFIG_EXAMPLE_WA_PAIRING selects this example's datapath security flow:
+ * PIN-code NAN pairing when enabled, passphrase otherwise. It defaults off
+ * in Android compat mode — most Android peers cannot complete a secured NDP
+ * against pairing-derived keys. */
+#ifdef CONFIG_EXAMPLE_WA_PAIRING
+#define EXAMPLE_PAIRING_FLOW_ENABLED 1
+#else
+#define EXAMPLE_PAIRING_FLOW_ENABLED 0
+#endif
 
 /* Handle of the matched peer — the single identifier used across discovery,
  * pairing and connection. */
@@ -383,10 +386,9 @@ esp_err_t example_wifi_aware_stop(void)
     return ret;
 }
 
-/* Guarded by CONFIG_ESP_WIFI_NAN_PAIRING, not EXAMPLE_PAIRING_FLOW_ENABLED,
- * matching the declaration guard in example_wifi_aware.h. The only caller is
- * pair_button.c, compiled only when CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
- * is enabled (which requires the component's CONFIG_WIFI_AWARE_PAIRING). */
+/* Guarded by CONFIG_ESP_WIFI_NAN_PAIRING, matching the declaration guard in
+ * example_wifi_aware.h. The only caller is pair_button.c, compiled only when
+ * CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE is enabled. */
 #if CONFIG_ESP_WIFI_NAN_PAIRING
 void example_wifi_aware_request_pairing(void)
 {

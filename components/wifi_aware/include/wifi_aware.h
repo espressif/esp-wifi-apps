@@ -74,11 +74,12 @@ extern "C" {
 #define WA_SECURE_NDP_SUPPORTED  0
 #endif
 
-/* NAN pairing support follows the component option CONFIG_WIFI_AWARE_PAIRING
- * (requires CONFIG_ESP_WIFI_NAN_PAIRING). It defaults off in Android compat
- * mode — most Android peers do not support pairing and datapaths use a
- * passphrase-secured NDP instead — but can be enabled for peers that do. */
-#ifdef CONFIG_WIFI_AWARE_PAIRING
+/* NAN pairing support follows the esp-idf driver option
+ * CONFIG_ESP_WIFI_NAN_PAIRING. Whether a session actually uses pairing is
+ * the application's per-session choice via wa_dp_security_cfg_t::mode —
+ * sessions without a pairing mode advertise no pairing capability and
+ * reject inbound bootstrap requests. */
+#ifdef CONFIG_ESP_WIFI_NAN_PAIRING
 #define WA_PAIRING_SUPPORTED     1
 #else
 #define WA_PAIRING_SUPPORTED     0

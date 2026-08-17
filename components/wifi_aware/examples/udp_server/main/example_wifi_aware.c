@@ -27,12 +27,15 @@
 
 static const char *TAG = "wa_service";
 
-/* The pairing flow is compiled when the component has pairing support
- * (WA_PAIRING_SUPPORTED, from CONFIG_WIFI_AWARE_PAIRING — off by default in
- * Android compat mode). A peer that does not support NAN pairing cannot
- * complete a secured NDP against pairing-derived keys, so without pairing
- * the example secures the datapath with a passphrase instead. */
-#define EXAMPLE_PAIRING_FLOW_ENABLED WA_PAIRING_SUPPORTED
+/* CONFIG_EXAMPLE_WA_PAIRING selects this example's datapath security flow:
+ * PIN-code NAN pairing when enabled, passphrase otherwise. It defaults off
+ * in Android compat mode — most Android peers cannot complete a secured NDP
+ * against pairing-derived keys. */
+#ifdef CONFIG_EXAMPLE_WA_PAIRING
+#define EXAMPLE_PAIRING_FLOW_ENABLED 1
+#else
+#define EXAMPLE_PAIRING_FLOW_ENABLED 0
+#endif
 
 /* Handle of the running advertise session (for stop). */
 static wa_session_handle_t s_session = WA_SESSION_NONE;

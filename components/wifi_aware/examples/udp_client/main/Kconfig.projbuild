@@ -14,18 +14,30 @@ menu "Example Configuration"
         help
             Passphrase for NCS-SK-128 NAN datapath security (8-63 characters).
 
+    config EXAMPLE_WA_PAIRING
+        bool "Use NAN pairing for the datapath"
+        depends on ESP_WIFI_NAN_PAIRING
+        default n if WIFI_AWARE_COMPAT_ANDROID
+        default y
+        help
+            Secure the datapath with PIN-code NAN pairing. When disabled,
+            the example uses the NAN passphrase instead — the flow most
+            Android peers support (iOS peers require pairing). Defaults off
+            in Android compatibility mode, but can be enabled for Android
+            peers that do support pairing (e.g. Galaxy S25).
+
     config EXAMPLE_NAN_PAIRING_PIN
         int "Static pairing PIN (6 digits)"
         range 0 999999
         default 0
-        depends on WIFI_AWARE_PAIRING
+        depends on EXAMPLE_WA_PAIRING
         help
             6-digit PIN used for NAN pairing. Must match the PIN shown on the
             publisher.
 
     config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         bool "Persist NAN pairing credentials to NVS"
-        depends on WIFI_AWARE_PAIRING
+        depends on EXAMPLE_WA_PAIRING
         default y
         help
             Cache peer NIK/NPK to NVS so pairing survives a reboot. Also enables
