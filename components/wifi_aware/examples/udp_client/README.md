@@ -9,6 +9,10 @@ exchange, resolves the peer's IPv6 link-local address + port, then periodically 
 reads the echoed reply. All NAN protocol handling lives in `example_wifi_aware.c`; `udp_client.c` only
 does the UDP socket work.
 
+The subscriber is the *initiator*: it drives bootstrap, pairing and the datapath request. The matched
+peer is carried through the entire lifecycle as one opaque `wa_peer_handle_t` — discovery callback →
+bootstrap → pairing (or PASN verify) → `wifi_aware_connect()` — and no names are used to address it.
+
 See [`../README.md`](../README.md) for how this example pairs with `udp_server`, and the
 [`wifi_aware` README](../../README.md) for the component API.
 
@@ -19,6 +23,7 @@ sequenceDiagram
     autonumber
     participant App as app_main (udp_client)
     participant WA as example_wifi_aware_connect
+    participant EV as WA_EVENT handlers
     participant Pub as Publisher (udp_server)
     participant UDP as udp_client_run
 
@@ -27,23 +32,30 @@ sequenceDiagram
     App->>App: pair_button_init() (optional)
 
     loop connect / rediscover loop
-        App->>WA: example_wifi_aware_connect(&addr, &port, &netif, erase)
+        App->>WA: example_wifi_aware_connect(&addr, &port, &netif_index, erase)
         WA->>WA: wifi_aware_init(trigger=WA_TRIGGER_NONE)
-        WA->>WA: register WA_EVENT_BOOTSTRAP_COMPLETED
-        WA->>WA: register WA_EVENT_PAIRING_CONFIRMED
-        WA->>Pub: wifi_aware_discover(cfg, &session)
-        Pub-->>WA: discovery callback(session, peer, info)
+        WA->>WA: register WA_EVENT_BOOTSTRAP_COMPLETED / _PAIRING_CONFIRMED
+        WA->>WA: register WA_EVENT_PEER_LOST / _DATAPATH_DISCONNECTED
+        WA->>Pub: wifi_aware_discover(&sub_cfg, &session)
+        Pub-->>EV: discovery callback(session, peer, info)
+        Note over EV: latch peer handle, never block here
 
         alt PIN-pairing security enabled
-            WA->>Pub: wifi_aware_pairing_bootstrap_request(peer, WA_BOOTSTRAP_PINCODE)
-            Pub-->>WA: WA_EVENT_BOOTSTRAP_COMPLETED (accepted)
-            WA->>Pub: wifi_aware_pairing_start(peer, pin)
-            Pub-->>WA: WA_EVENT_PAIRING_CONFIRMED (accepted)
+            EV->>EV: wifi_aware_peer_get_info(peer, &info)
+            alt info.already_paired (NIRA-recognised)
+                EV->>Pub: wifi_aware_pairing_verify(peer)
+            else first encounter
+                EV->>Pub: wifi_aware_pairing_bootstrap_request(peer, info.selected_method)
+                Pub-->>EV: WA_EVENT_BOOTSTRAP_COMPLETED (peer, accepted)
+                EV->>Pub: wifi_aware_pairing_start(peer, &cred)
+            end
+            Pub-->>EV: WA_EVENT_PAIRING_CONFIRMED (peer, status)
         end
 
+        EV-->>WA: xSemaphoreGive(connect_sem) — hand off to the caller task
         WA->>Pub: wifi_aware_connect(peer, 0, &endpoint)
-        Pub-->>WA: IPv6 link-local + port
-        WA-->>App: ESP_OK, peer endpoint + NAN netif index
+        Pub-->>WA: wa_endpoint_t: addr + port + netif + netif_index
+        WA-->>App: ESP_OK, peer endpoint
 
         App->>UDP: udp_client_run(addr, port, netif_index)
         loop every 2 s
@@ -53,6 +65,26 @@ sequenceDiagram
         Note over App: on socket error: rediscover & reconnect
     end
 ```
+
+## API used
+
+| Call / event | Role in this example |
+| --- | --- |
+| `wifi_aware_discover(&cfg, &session)` | Starts the subscribe session. `wa_subscribe_cfg_t::callback` is the only way matches are delivered. |
+| discovery callback | Receives `(session, peer, info)`. Runs on the Wi-Fi event-loop task, so it only latches the handle and starts non-blocking work. |
+| `wifi_aware_peer_get_info(peer, &info)` | Re-reads the peer's attributes at decision time instead of caching a snapshot, so `already_paired` and `selected_method` are current. |
+| `wifi_aware_pairing_bootstrap_request(peer, method)` | First encounter. Fails with `ESP_ERR_INVALID_STATE` for an already-paired peer. |
+| `wifi_aware_pairing_start(peer, &cred)` | Runs after `WA_EVENT_BOOTSTRAP_COMPLETED` with the PIN in a `wa_pairing_cred_t`. |
+| `wifi_aware_pairing_verify(peer)` | Re-authentication path for a peer recognised via NIRA — skips bootstrap entirely. |
+| `wifi_aware_connect(peer, timeout, &endpoint)` | Brings up the NDP and returns the resolved `wa_endpoint_t`. Use `endpoint.netif_index` as `sin6_scope_id`. |
+| `WA_EVENT_PEER_LOST` / `WA_EVENT_DATAPATH_DISCONNECTED` | Handle invalidation and datapath loss, reported directly rather than inferred. |
+
+> [!WARNING]
+> `wifi_aware_connect()` blocks on the NDP confirm, which is dispatched by the same event loop that
+> runs the discovery callback and the `WA_EVENT` handlers. Calling it from event context therefore
+> guarantees a timeout. This example latches the handle in the callback, signals a binary semaphore,
+> and connects from the caller's task; `wifi_aware_connect_async()` is the alternative if you would
+> rather stay event-driven and wait for `WA_EVENT_DATAPATH_CONNECTED`.
 
 ## Build and flash
 

@@ -15,7 +15,7 @@ The matrix below summarizes what each component does and where it runs.
 
 | Component | Brief description | ESP-IDF | Supported targets | Details |
 | --- | --- | :---: | --- | :---: |
-| [`wifi_aware`](components/wifi_aware/) | Wi-Fi Aware (NAN) zero-configuration service discovery and secured datapath exchange over IPv6 link-local, with DNS-SD compatible service records and optional PIN-code pairing. | `>=5.2` | ESP32, ESP32-S2, ESP32-C5, ESP32-C61, ESP32-S31 | [README](components/wifi_aware/README.md) |
+| [`wifi_aware`](components/wifi_aware/) | Wi-Fi Aware (NAN) zero-configuration service discovery and secured datapath exchange over IPv6 link-local, with DNS-SD compatible service records and optional PIN-code pairing. Peers and publish/subscribe sessions are addressed by opaque handles, and the whole lifecycle is reported on one `WA_EVENT` base. | `>=5.2` | ESP32, ESP32-S2, ESP32-C5, ESP32-C61, ESP32-S31 | [README](components/wifi_aware/README.md) |
 
 > Targets require `SOC_WIFI_NAN_SUPPORT` to support this component.
 
