@@ -270,9 +270,12 @@ esp_err_t wifi_aware_pairing_verify(wa_peer_handle_t peer)
         ESP_LOGE(TAG, "Peer is not already paired; run the bootstrap + pairing flow");
         return ESP_ERR_INVALID_STATE;
     }
-    if (rec->pairing_state == WA_PAIR_IN_PROGRESS) {
+    if (rec->pairing_state != WA_PAIR_IDLE && rec->pairing_state != WA_PAIR_DONE) {
+        /* Covers a running PASN exchange and an in-flight bootstrap
+         * (request sent or indication received): starting a verify now
+         * would overwrite that exchange's role and peer_svc_id. */
         wa_peer_unlock();
-        ESP_LOGE(TAG, "Pairing exchange with this peer already in progress");
+        ESP_LOGE(TAG, "Bootstrap or pairing exchange with this peer already in progress");
         return ESP_ERR_INVALID_STATE;
     }
 
