@@ -23,9 +23,9 @@ menu "Wi-Fi Aware Configuration"
             bool "Android"
     endchoice
 
-    config WIFI_AWARE_MAX_PEERS
+    config WIFI_AWARE_MAX_PEER_RECORDS
         int "Maximum concurrent peer records"
-        range 1 255
+        range 1 32
         default 8
         help
             Size of the fixed peer-record pool behind wa_peer_handle_t: how

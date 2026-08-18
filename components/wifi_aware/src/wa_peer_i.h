@@ -41,8 +41,8 @@
 /* Documented public length limit (see wa_publish_cfg_t::instance_name) */
 #define WA_INSTANCE_NAME_MAX_LEN    63
 
-#define WA_MAX_PEERS CONFIG_WIFI_AWARE_MAX_PEERS
-_Static_assert(WA_MAX_PEERS <= 255, "slot + 1 must fit the handle's 8-bit slot field");
+#define WA_MAX_PEER_RECORDS CONFIG_WIFI_AWARE_MAX_PEER_RECORDS
+_Static_assert(WA_MAX_PEER_RECORDS <= 255, "slot + 1 must fit the handle's 8-bit slot field");
 
 /* Generation bits that fit a handle (peer and session handles share the
  * (gen << 8) | (slot + 1) layout). Apply when encoding AND comparing. */

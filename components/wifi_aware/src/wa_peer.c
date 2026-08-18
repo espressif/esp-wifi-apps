@@ -15,7 +15,7 @@
 
 static const char *TAG = "wa_peer";
 
-static wa_peer_rec_t s_peers[WA_MAX_PEERS];
+static wa_peer_rec_t s_peers[WA_MAX_PEER_RECORDS];
 static uint32_t s_seen_tick = 0;    /* upsert counter for oldest-first eviction */
 
 /* Pool mutations happen on the Wi-Fi event task; app tasks only read records
@@ -46,7 +46,7 @@ wa_peer_rec_t *wa_peer_lookup(wa_peer_handle_t handle)
 {
     uint32_t slot = (handle & 0xFF);
     uint32_t gen = handle >> 8;
-    if (slot == 0 || slot > WA_MAX_PEERS) {
+    if (slot == 0 || slot > WA_MAX_PEER_RECORDS) {
         return NULL;
     }
     wa_peer_rec_t *rec = &s_peers[slot - 1];
@@ -62,7 +62,7 @@ typedef bool (*pool_pred_t)(const wa_peer_rec_t *rec, const void *key);
 
 static wa_peer_rec_t *pool_find(pool_pred_t pred, const void *key)
 {
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
+    for (int i = 0; i < WA_MAX_PEER_RECORDS; i++) {
         if (s_peers[i].in_use && pred(&s_peers[i], key)) {
             return &s_peers[i];
         }
@@ -126,14 +126,14 @@ wa_peer_rec_t *wa_peer_find_pending_by_nmi(const uint8_t nmi[ETH_ALEN])
 static wa_peer_rec_t *pool_alloc_locked(wa_peer_handle_t *evicted_out)
 {
     *evicted_out = WA_PEER_NONE;
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
+    for (int i = 0; i < WA_MAX_PEER_RECORDS; i++) {
         if (!s_peers[i].in_use) {
             return &s_peers[i];
         }
     }
 
     wa_peer_rec_t *oldest = NULL;
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
+    for (int i = 0; i < WA_MAX_PEER_RECORDS; i++) {
         wa_peer_rec_t *rec = &s_peers[i];
         bool busy = rec->connected || rec->ndp_id != 0 || rec->connect_pending;
 #if WA_PAIRING_SUPPORTED
@@ -172,7 +172,7 @@ wa_peer_rec_t *wa_peer_upsert(uint8_t own_svc_id, const uint8_t nmi[ETH_ALEN])
     rec = pool_alloc_locked(&evicted);
     if (rec == NULL) {
         portEXIT_CRITICAL(&s_pool_lock);
-        ESP_LOGE(TAG, "Peer pool exhausted (%d peers, all busy)", WA_MAX_PEERS);
+        ESP_LOGE(TAG, "Peer pool exhausted (%d peers, all busy)", WA_MAX_PEER_RECORDS);
         return NULL;
     }
 
@@ -261,7 +261,7 @@ bool wa_peer_free_matching(wa_peer_rec_t *rec, wa_peer_handle_t handle)
 void wa_peer_pool_reset(void)
 {
     portENTER_CRITICAL(&s_pool_lock);
-    for (int i = 0; i < WA_MAX_PEERS; i++) {
+    for (int i = 0; i < WA_MAX_PEER_RECORDS; i++) {
         uint32_t gen = s_peers[i].gen;
         SemaphoreHandle_t sem = s_peers[i].connect_sem;
         memset(&s_peers[i], 0, sizeof(s_peers[i]));
@@ -276,7 +276,7 @@ wa_peer_rec_t *wa_peer_iter(int *idx)
     if (idx == NULL) {
         return NULL;
     }
-    while (*idx < WA_MAX_PEERS) {
+    while (*idx < WA_MAX_PEER_RECORDS) {
         wa_peer_rec_t *rec = &s_peers[(*idx)++];
         if (rec->in_use) {
             return rec;
