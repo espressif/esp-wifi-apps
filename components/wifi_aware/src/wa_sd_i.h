@@ -34,10 +34,10 @@
 extern esp_netif_t *s_nan_netif;
 
 /* Component-wide peer-platform compatibility (Kconfig choice) */
-#ifdef CONFIG_WIFI_AWARE_COMPAT_ANDROID
-#define WA_ANDROID_COMPAT 1
+#ifdef CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID
+#define WA_ANDROID_COMPATIBILITY 1
 #else
-#define WA_ANDROID_COMPAT 0
+#define WA_ANDROID_COMPATIBILITY 0
 #endif
 
 /* Called from wifi_aware_init() after NAN is started */

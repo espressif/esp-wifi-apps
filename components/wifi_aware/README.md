@@ -115,7 +115,7 @@ Whether an advertise session accepts new pairing follows its publish config:
   `model_name`, `pairing_name`) is carried in the service-specific info
   (SSI), the Pairing Setup bit of the Device Capability Extension Attribute
   (DCEA) is set, and new peers may send bootstrap requests.
-- **Non-pairable**: no pairing TXT info on the air (in Android compat mode the
+- **Non-pairable**: no pairing TXT info on the air (in Android compatibility mode the
   instance name is still advertised so peer apps can list services),
   Pairing Setup = 0,
   and the component rejects incoming bootstrap requests itself and raises no
@@ -148,7 +148,7 @@ session's lifetime.
 - **IPv6 link-local datapath**: resolved endpoint (address, port, netif)
   returned from `wifi_aware_connect()`
 - **Peer-platform compatibility modes**: Android and iOS peers, selected
-  component-wide via the `CONFIG_WIFI_AWARE_COMPAT_MODE` Kconfig choice
+  component-wide via the `CONFIG_WIFI_AWARE_COMPATIBILITY_MODE` Kconfig choice
   (menuconfig → Wi-Fi Aware Configuration). NAN pairing support follows the
   esp-idf `CONFIG_ESP_WIFI_NAN_PAIRING` option; whether a session uses
   pairing is the application's per-session choice via its security config
@@ -168,7 +168,7 @@ fails with a clear error on releases that predate it.
 
 | ESP-IDF release | Supported from | What works |
 | --- | --- | --- |
-| v6.1 and later | every release | Everything: discovery, secured NDP (passphrase), NAN pairing, compat modes |
+| v6.1 and later | every release | Everything: discovery, secured NDP (passphrase), NAN pairing, compatibility modes |
 | v6.0 | every release | Discovery + open datapaths |
 | v5.5 | every release | Discovery + open datapaths |
 | v5.4 | v5.4.2 | Discovery + open datapaths |
@@ -180,7 +180,7 @@ fails with a clear error on releases that predate it.
 service matching, the record exchange (including the peer's port) and the
 resolved IPv6 endpoint all work; the datapath is simply unencrypted.
 Secured NDP (`CONFIG_ESP_WIFI_NAN_SECURITY`), NAN pairing
-(`CONFIG_ESP_WIFI_NAN_PAIRING`), the `CONFIG_WIFI_AWARE_COMPAT_MODE`
+(`CONFIG_ESP_WIFI_NAN_PAIRING`), the `CONFIG_WIFI_AWARE_COMPATIBILITY_MODE`
 choices, NDPE and protected NAN group frames all arrived in v6.1.
 
 ## How to Use
@@ -203,7 +203,7 @@ const wa_dp_security_cfg_t security = {
     .pairing = { .caching_enabled = true },
 };
 const wa_publish_cfg_t pub_cfg = {
-    .instance_name = "My Service",     /* advertised in the SSI only in Android compat mode
+    .instance_name = "My Service",     /* advertised in the SSI only in Android compatibility mode
                                           (peer apps list services by name there); Default and
                                           iOS modes keep it local per the Apple guideline */
     .service_type  = "myservice",

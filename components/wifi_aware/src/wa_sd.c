@@ -678,7 +678,7 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
  * What goes on the air depends on the compatibility mode:
  * - Service Name (DNS-SD service type — not device-identifying) is always
  *   included for GSP interop.
- * - Instance Name is included only in Android compat mode, where the peer
+ * - Instance Name is included only in Android compatibility mode, where the peer
  *   application lists matched services and needs a human-readable identity
  *   (callers pass NULL in other modes). Default and iOS modes follow the
  *   Apple Wi-Fi Aware guideline: no device-identifying information on the
@@ -755,7 +755,7 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name,
  * - Transport Port (port number)
  * - Service Name (DNS-SD service type)
  * - The service's instance name as the SRV target, when @p instance_name is
- *   given (Android compat mode only — callers pass NULL otherwise, matching
+ *   given (Android compatibility mode only — callers pass NULL otherwise, matching
  *   the nameless-SSI rule for the other modes). There is no separate device
  *   hostname: nothing on NAN resolves an address from a host name (the
  *   datapath's IPv6 TLV carries the address), so each service's SRV target
@@ -957,7 +957,7 @@ static void nan_svc_match_event_handler(void *arg, esp_event_base_t event_base,
 
     /*
      * If publisher doesn't support NDPE, send Follow-up with empty GSP to
-     * request the SRV record. This runs in Android compat mode too: NDPE-less
+     * request the SRV record. This runs in Android compatibility mode too: NDPE-less
      * Android peers have no other way to convey the transport port (an
      * NDPE-capable peer delivers it in the NDP-confirm SSI instead).
      */
@@ -1073,7 +1073,7 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
         uint8_t *srv_ssi = NULL;
         uint16_t srv_ssi_len = 0;
         esp_err_t ret = get_ssi_for_srv_record(pub_info->service_name, pub_info->port,
-                                               WA_ANDROID_COMPAT ? pub_info->instance_name : NULL,
+                                               WA_ANDROID_COMPATIBILITY ? pub_info->instance_name : NULL,
                                                &srv_ssi, &srv_ssi_len);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SRV record SSI");
@@ -1189,7 +1189,7 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
             ESP_LOGE(TAG, "No published service info for publish_id=%u, rejecting", evt->publish_id);
             accept = false;
         } else if (get_ssi_for_srv_record(pub_info->service_name, pub_info->port,
-                                          WA_ANDROID_COMPAT ? pub_info->instance_name : NULL,
+                                          WA_ANDROID_COMPATIBILITY ? pub_info->instance_name : NULL,
                                           &ssi, &ssi_len) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SSI for SRV record, rejecting");
             accept = false;
@@ -1650,8 +1650,8 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
      * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
      * Actual key exchange is gated on the peer also advertising support in its
      * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
-     * advertise them in Android compat mode. */
-    if (!WA_ANDROID_COMPAT) {
+     * advertise them in Android compatibility mode. */
+    if (!WA_ANDROID_COMPATIBILITY) {
         sec_params.group_data_prot = 1;
         sec_params.group_mgmt_prot = 1;
     }
@@ -2069,11 +2069,11 @@ static esp_err_t wa_build_pairing_txt(const wa_pairing_info_t *pinfo,
 static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
 {
     /* Configure NAN publish parameters. Android subscribers default to passive
-     * subscribe (they never transmit queries), so Android compat mode must
+     * subscribe (they never transmit queries), so Android compatibility mode must
      * broadcast unsolicited publish SDFs in every DW; solicited-only would
      * leave both sides silent. */
     wifi_nan_publish_cfg_t publish_cfg = {
-        .type = WA_ANDROID_COMPAT ? NAN_PUBLISH_UNSOLICITED
+        .type = WA_ANDROID_COMPATIBILITY ? NAN_PUBLISH_UNSOLICITED
                                   : NAN_PUBLISH_SOLICITED,
         .datapath_reqd = 1,
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
@@ -2096,8 +2096,8 @@ static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
      * for secured NDP so a peer that requires them (e.g. iOS) can negotiate.
      * Actual key exchange is gated on the peer also advertising support in its
      * CSIA. Android peers support neither (gtkCipherSuites=0), so don't
-     * advertise them in Android compat mode. */
-    if (!WA_ANDROID_COMPAT) {
+     * advertise them in Android compatibility mode. */
+    if (!WA_ANDROID_COMPATIBILITY) {
         sec_params.group_data_prot = 1;
         sec_params.group_mgmt_prot = 1;
     }
@@ -2175,11 +2175,11 @@ static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
     }
 #endif
 
-    /* The DNS-SD instance name goes on the air only in Android compat mode,
+    /* The DNS-SD instance name goes on the air only in Android compatibility mode,
      * where the peer application lists matched services. Default and iOS
      * modes follow the Apple guideline: nameless SSI. */
     esp_err_t ret = get_ssi_for_ptr_record(ctx->service_name,
-                                           WA_ANDROID_COMPAT ? ctx->instance_name : NULL,
+                                           WA_ANDROID_COMPATIBILITY ? ctx->instance_name : NULL,
                                            txt_buf, txt_buf_len,
                                            &publish_cfg.ssi, &publish_cfg.ssi_len);
     free(txt_buf);

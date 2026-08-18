@@ -62,15 +62,15 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 
     ESP_LOGI(TAG, "Initializing Wi-Fi Aware service");
 
-    /* Compatibility mode comes from the Kconfig choice WIFI_AWARE_COMPAT_MODE.
+    /* Compatibility mode comes from the Kconfig choice WIFI_AWARE_COMPATIBILITY_MODE.
      * Resolved here, applied after NAN start below. */
-#if WA_COMPAT_MODE_SUPPORTED
-#if defined(CONFIG_WIFI_AWARE_COMPAT_ANDROID)
-    const nan_compatibility_mode_t nan_compat = NAN_COMPATIBILITY_MODE_ANDROID;
-#elif defined(CONFIG_WIFI_AWARE_COMPAT_IOS)
-    const nan_compatibility_mode_t nan_compat = NAN_COMPATIBILITY_MODE_IOS;
+#if WA_COMPATIBILITY_MODE_SUPPORTED
+#if defined(CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID)
+    const nan_compatibility_mode_t nan_mode = NAN_COMPATIBILITY_MODE_ANDROID;
+#elif defined(CONFIG_WIFI_AWARE_COMPATIBILITY_IOS)
+    const nan_compatibility_mode_t nan_mode = NAN_COMPATIBILITY_MODE_IOS;
 #else
-    const nan_compatibility_mode_t nan_compat = NAN_COMPATIBILITY_MODE_DEFAULT;
+    const nan_compatibility_mode_t nan_mode = NAN_COMPATIBILITY_MODE_DEFAULT;
 #endif
 #endif
 
@@ -103,9 +103,9 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
              * is a device-wide driver setting, not per-service: enabling it
              * also makes every published service require a group cipher
              * (GTKSA). Android peers support no group ciphers and could not
-             * connect to such a service, so leave it off in Android compat
+             * connect to such a service, so leave it off in Android compatibility
              * mode. */
-            nan_cfg.group_mgmt_prot = !WA_ANDROID_COMPAT;
+            nan_cfg.group_mgmt_prot = !WA_ANDROID_COMPATIBILITY;
 #endif
             ret = esp_wifi_nan_sync_start(&nan_cfg);
         }
@@ -129,14 +129,14 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
     }
 
 
-#if WA_COMPAT_MODE_SUPPORTED
+#if WA_COMPATIBILITY_MODE_SUPPORTED
     /* This must happen after NAN start: starting NAN resets the driver's
      * parameter block, which would erase a mode set any earlier. And it must
      * happen before the first publish/subscribe, so every frame goes out
      * with the compatibility mode already applied. */
-    esp_err_t compat_ret = esp_nan_set_compatibility_mode_internal(nan_compat);
-    if (compat_ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to set compatibility mode %d: %s", nan_compat, esp_err_to_name(compat_ret));
+    esp_err_t mode_ret = esp_nan_set_compatibility_mode_internal(nan_mode);
+    if (mode_ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set compatibility mode %d: %s", nan_mode, esp_err_to_name(mode_ret));
         /* Roll back: NAN is on the air but no handlers are registered — a
          * failed init must not leave the radio running or the netif behind. */
         wa_nan_stop();
@@ -144,9 +144,9 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             esp_netif_destroy(s_nan_netif);
         }
         s_nan_netif = NULL;
-        return compat_ret;
+        return mode_ret;
     }
-    ESP_LOGI(TAG, "Compatibility mode set: %d", nan_compat);
+    ESP_LOGI(TAG, "Compatibility mode set: %d", nan_mode);
 #endif
 
 

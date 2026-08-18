@@ -16,7 +16,7 @@ menu "Example Configuration"
     config EXAMPLE_WA_PAIRING
         bool "Use NAN pairing for the datapath"
         depends on ESP_WIFI_NAN_PAIRING
-        default n if WIFI_AWARE_COMPAT_ANDROID
+        default n if WIFI_AWARE_COMPATIBILITY_ANDROID
         default y
         help
             Secure the datapath with PIN-code NAN pairing. When disabled,

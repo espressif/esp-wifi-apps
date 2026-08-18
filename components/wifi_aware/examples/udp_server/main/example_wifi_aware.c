@@ -29,7 +29,7 @@ static const char *TAG = "wa_service";
 
 /* CONFIG_EXAMPLE_WA_PAIRING selects this example's datapath security flow:
  * PIN-code NAN pairing when enabled, passphrase otherwise. It defaults off
- * in Android compat mode — most Android peers cannot complete a secured NDP
+ * in Android compatibility mode — most Android peers cannot complete a secured NDP
  * against pairing-derived keys. */
 #ifdef CONFIG_EXAMPLE_WA_PAIRING
 #define EXAMPLE_PAIRING_FLOW_ENABLED 1

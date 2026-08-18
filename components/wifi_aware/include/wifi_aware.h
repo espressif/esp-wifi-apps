@@ -87,15 +87,15 @@ extern "C" {
 
 /* Peer-platform compatibility mode (esp_nan_set_compatibility_mode_internal)
  * is on release/v6.1 and requires NAN synchronised discovery. The mode is a
- * component-wide build-time choice: CONFIG_WIFI_AWARE_COMPAT_MODE. */
+ * component-wide build-time choice: CONFIG_WIFI_AWARE_COMPATIBILITY_MODE. */
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0) && defined(CONFIG_ESP_WIFI_NAN_SYNC_ENABLE)
-#define WA_COMPAT_MODE_SUPPORTED 1
+#define WA_COMPATIBILITY_MODE_SUPPORTED 1
 #else
-#define WA_COMPAT_MODE_SUPPORTED 0
+#define WA_COMPATIBILITY_MODE_SUPPORTED 0
 #endif
 
-#if !WA_COMPAT_MODE_SUPPORTED && (defined(CONFIG_WIFI_AWARE_COMPAT_IOS) || defined(CONFIG_WIFI_AWARE_COMPAT_ANDROID))
-#error "CONFIG_WIFI_AWARE_COMPAT_IOS/ANDROID require IDF >= v6.1 with CONFIG_ESP_WIFI_NAN_SYNC_ENABLE"
+#if !WA_COMPATIBILITY_MODE_SUPPORTED && (defined(CONFIG_WIFI_AWARE_COMPATIBILITY_IOS) || defined(CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID))
+#error "CONFIG_WIFI_AWARE_COMPATIBILITY_IOS/ANDROID require IDF >= v6.1 with CONFIG_ESP_WIFI_NAN_SYNC_ENABLE"
 #endif
 
 /**
@@ -147,7 +147,7 @@ typedef enum {
  * All fields exist in every build (no config-dependent layout); the pairing
  * fields are ignored when pairing is compiled out (see WA_PAIRING_SUPPORTED).
  * The peer-platform compatibility mode is not part of this config: it is the
- * component-wide Kconfig choice CONFIG_WIFI_AWARE_COMPAT_MODE.
+ * component-wide Kconfig choice CONFIG_WIFI_AWARE_COMPATIBILITY_MODE.
  */
 typedef struct {
     wa_trigger_t trigger;   /**< External trigger source (currently WA_TRIGGER_NONE only) */
@@ -249,7 +249,7 @@ typedef struct {
  */
 typedef struct {
     char instance_name[64];     /**< Peer's advertised instance name; "" if none. ESP peers
-                                     advertise it only in Android compat mode; Apple publishers
+                                     advertise it only in Android compatibility mode; Apple publishers
                                      and Default/iOS-mode ESP peers send nameless SSI. */
     char service_name[32];      /**< DNS-SD service name this peer matched (e.g. "_http._tcp") */
     wa_pairing_info_t pairing_info; /**< vendorName / modelName / pairingName TXT entries; empty if absent */
@@ -391,7 +391,7 @@ typedef void (*wa_discovery_cb_t)(wa_session_handle_t session, wa_peer_handle_t 
  */
 typedef struct {
     const char *instance_name;  /**< Instance identity, max 63 chars. Advertised in the SSI only
-                                     in Android compat mode, where the peer application lists
+                                     in Android compatibility mode, where the peer application lists
                                      matched services; Default and iOS modes keep it local
                                      (Apple Wi-Fi Aware guideline: nameless SSI). */
     const char *service_type;   /**< Service type, max 15 chars, case-insensitive, without leading
