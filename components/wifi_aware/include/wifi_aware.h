@@ -85,17 +85,23 @@ extern "C" {
 #define WA_PAIRING_SUPPORTED     0
 #endif
 
-/* Peer-platform compatibility mode (esp_nan_set_compatibility_mode_internal)
- * is on release/v6.1 and requires NAN synchronised discovery. The mode is a
- * component-wide build-time choice: CONFIG_WIFI_AWARE_COMPATIBILITY_MODE. */
+/* The driver-level peer-platform compatibility knob
+ * (esp_nan_set_compatibility_mode_internal) is on release/v6.1 and requires
+ * NAN synchronised discovery. The mode itself is a component-wide build-time
+ * choice (CONFIG_WIFI_AWARE_COMPATIBILITY_MODE); most of what the Android
+ * mode changes is component-level behavior (unsolicited publish, identity in
+ * the SSI, pairing defaulted off) that works on any supported IDF, so on
+ * older IDFs the Android choice applies those and skips the driver knob. */
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0) && defined(CONFIG_ESP_WIFI_NAN_SYNC_ENABLE)
 #define WA_COMPATIBILITY_MODE_SUPPORTED 1
 #else
 #define WA_COMPATIBILITY_MODE_SUPPORTED 0
 #endif
 
-#if !WA_COMPATIBILITY_MODE_SUPPORTED && (defined(CONFIG_WIFI_AWARE_COMPATIBILITY_IOS) || defined(CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID))
-#error "CONFIG_WIFI_AWARE_COMPATIBILITY_IOS/ANDROID require IDF >= v6.1 with CONFIG_ESP_WIFI_NAN_SYNC_ENABLE"
+/* iOS peers connect exclusively via NAN pairing, which needs IDF >= 6.1 —
+ * an iOS-compatibility build on an older IDF could never work, so refuse. */
+#if !WA_COMPATIBILITY_MODE_SUPPORTED && defined(CONFIG_WIFI_AWARE_COMPATIBILITY_IOS)
+#error "CONFIG_WIFI_AWARE_COMPATIBILITY_IOS requires IDF >= v6.1 with CONFIG_ESP_WIFI_NAN_SYNC_ENABLE"
 #endif
 
 /**

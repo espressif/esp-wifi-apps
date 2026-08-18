@@ -168,20 +168,27 @@ fails with a clear error on releases that predate it.
 
 | ESP-IDF release | Supported from | What works |
 | --- | --- | --- |
-| v6.1 and later | every release | Everything: discovery, secured NDP (passphrase), NAN pairing, compatibility modes |
+| v6.1 and later | every release | Everything: discovery, secured NDP (passphrase), NAN pairing, iOS and Android compatibility |
 | v6.0 | every release | Discovery + open datapaths |
 | v5.5 | every release | Discovery + open datapaths |
 | v5.4 | v5.4.2 | Discovery + open datapaths |
 | v5.3 | v5.3.4 | Discovery + open datapaths |
-| v5.2 | v5.2.6 | Discovery + open datapaths |
-| v5.1 and older | not supported | — |
+| v5.2 and older | not supported | — |
 
 "Discovery + open datapaths" is the full flow minus security: DNS-SD
 service matching, the record exchange (including the peer's port) and the
 resolved IPv6 endpoint all work; the datapath is simply unencrypted.
 Secured NDP (`CONFIG_ESP_WIFI_NAN_SECURITY`), NAN pairing
-(`CONFIG_ESP_WIFI_NAN_PAIRING`), the `CONFIG_WIFI_AWARE_COMPATIBILITY_MODE`
-choices, NDPE and protected NAN group frames all arrived in v6.1.
+(`CONFIG_ESP_WIFI_NAN_PAIRING`), NDPE and protected NAN group frames all
+arrived in v6.1.
+
+Peer platforms before v6.1: iOS is not reachable at all (iPhones connect
+exclusively via NAN pairing), and selecting the iOS compatibility mode
+fails the build. The Android compatibility mode can be selected: the
+component-level behaviors (unsolicited publish, identity in the SSI,
+pairing defaulted off) apply on any supported release, while the
+driver-level compatibility tweaks exist only from v6.1 — so Android peers
+over an open datapath are possible but best-effort there.
 
 ## How to Use
 

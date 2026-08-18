@@ -17,13 +17,18 @@
 #include "lwip/inet.h"
 #include "wa_peer_i.h"
 
+/* The oldest supported major is v5.3. */
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0)
+#error "wifi_aware supports ESP-IDF v5.3.4 and newer (v5.2 and older are not supported)"
+#endif
+
 /* The whole discovery mechanism rides on the driver's extended-SSI support
  * (ssi/ssi_len in the publish/subscribe configs and the match/receive/NDP
  * events). It was backported to the maintained v5.x release branches
- * (v5.2.6, v5.3.4, v5.4.2; v5.5+ always has it) and this macro arrived
- * with it, so detect the feature instead of comparing IDF versions. */
+ * (v5.3.4, v5.4.2; v5.5+ always has it) and this macro arrived with it, so
+ * detect the feature instead of comparing patch versions. */
 #ifndef ESP_WIFI_MAX_SVC_SSI_LEN
-#error "wifi_aware requires the NAN extended-SSI driver support (ESP-IDF v5.2.6+, v5.3.4+, v5.4.2+, or any v5.5/v6.x release)"
+#error "wifi_aware requires the NAN extended-SSI driver support (ESP-IDF v5.3.4+, v5.4.2+, or any v5.5/v6.x release)"
 #endif
 
 #ifndef ETH_ALEN

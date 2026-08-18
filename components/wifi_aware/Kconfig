@@ -13,11 +13,18 @@ menu "Wi-Fi Aware Configuration"
             ESP_WIFI_NAN_PAIRING; disable that to remove the pairing code
             from a build that does not use it.
 
+            iPhones connect exclusively via NAN pairing, so the iOS choice
+            is shown only when driver pairing support is available
+            (ESP_WIFI_NAN_PAIRING, ESP-IDF >= 6.1). Android can be selected
+            on any supported release: the component-level behaviors always
+            apply, the driver-level compatibility tweaks only from v6.1.
+
         config WIFI_AWARE_COMPATIBILITY_DEFAULT
             bool "Default (ESP peers)"
 
         config WIFI_AWARE_COMPATIBILITY_IOS
             bool "iOS"
+            depends on ESP_WIFI_NAN_PAIRING
 
         config WIFI_AWARE_COMPATIBILITY_ANDROID
             bool "Android"
