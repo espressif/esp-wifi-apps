@@ -49,13 +49,15 @@ what avoids most confusion about discovery:
    of the hashed string.
 
 Everything textual that appears in the service-specific info (SSI) — the
-GSP Service Name sub-attribute, the instance name, the subtype, TXT
-records — is data *about* an already-matched service, for applications and
-humans. None of it is consulted for matching. In particular a
-`service_subtype` never enters the hash: a publisher advertising a subtype
-and a subscriber that specified none (or a different one) still match, and
-the subscriber's application filters on
-`wa_peer_info_t::service_subtype` if it cares.
+GSP Service Name sub-attribute, the instance name, TXT records — is data
+*about* an already-matched service, for applications and humans. None of it
+is consulted for matching.
+
+DNS-SD subtypes (RFC 6763 §7.1) are not supported: the RFC requires a
+subtyped instance to remain visible to plain base-type browsers as well,
+and hash-equality matching cannot express that (one publish produces one
+Service ID). Rather than offer the field without its RFC semantics, the
+API has no subtype parameter.
 
 Peer records are kept per (session, device): if one peer device matches
 several concurrently running discover sessions, each session gets its own
@@ -114,8 +116,8 @@ Whether an advertise session accepts new pairing follows its publish config:
   (SSI), the Pairing Setup bit of the Device Capability Extension Attribute
   (DCEA) is set, and new peers may send bootstrap requests.
 - **Non-pairable**: no pairing TXT info on the air (in Android compat mode the
-  DNS-SD identity — instance name, subtype — is still advertised so peer apps
-  can list services), Pairing Setup = 0,
+  instance name is still advertised so peer apps can list services),
+  Pairing Setup = 0,
   and the component rejects incoming bootstrap requests itself and raises no
   `WA_EVENT_BOOTSTRAP_INDICATION`, so an application that did not opt into
   pairing never sees one. Previously paired peers still

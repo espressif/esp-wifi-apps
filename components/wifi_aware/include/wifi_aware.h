@@ -259,10 +259,6 @@ typedef struct {
                                      advertise it only in Android compat mode; Apple publishers
                                      and Default/iOS-mode ESP peers send nameless SSI. */
     char service_name[32];      /**< DNS-SD service name this peer matched (e.g. "_http._tcp") */
-    char service_subtype[16];   /**< Peer's advertised DNS-SD subtype label (no underscore);
-                                     "" if none. Informational: matching is by service
-                                     type/proto only — filter on this in the application if
-                                     needed. */
     wa_pairing_info_t pairing_info; /**< vendorName / modelName / pairingName TXT entries; empty if absent */
     bool already_paired;        /**< Cached-credential verification is possible for this peer:
                                      set when the peer was recognized via NIRA on this encounter,
@@ -394,9 +390,11 @@ typedef void (*wa_discovery_cb_t)(wa_session_handle_t session, wa_peer_handle_t 
  * lowercased name (first 6 bytes of SHA-256, Wi-Fi Aware spec §5.1.5) into
  * the NAN Service ID, and on-air discovery matches on that 6-byte ID alone.
  * So matching is case-insensitive, includes the protocol (it is part of the
- * hashed string), and never involves instance_name, service_subtype, or
- * anything else carried in the SSI — those are informational attributes an
- * application reads after the match.
+ * hashed string), and never involves instance_name or anything else carried
+ * in the SSI — those are informational attributes an application reads after
+ * the match. DNS-SD subtypes are not supported: RFC 6763 requires a
+ * subtyped instance to stay visible to plain base-type browsers, which
+ * hash-equality matching cannot express.
  */
 typedef struct {
     const char *instance_name;  /**< Instance identity, max 63 chars. Advertised in the SSI only
@@ -405,11 +403,6 @@ typedef struct {
                                      (Apple Wi-Fi Aware guideline: nameless SSI). */
     const char *service_type;   /**< Service type, max 15 chars, case-insensitive, without leading
                                      underscore (the stack prepends it). Prefer IANA service names. */
-    const char *service_subtype;/**< Optional subtype label, max 15 chars; NULL if unused.
-                                     Advertised (RFC 6763 "_<subtype>._sub." form in the SSI
-                                     service name) only in Android compat mode. Never part of
-                                     NAN matching — subscribers match by type/proto and see the
-                                     subtype as wa_peer_info_t::service_subtype. */
     wa_proto_t proto;           /**< Transport protocol (WA_PROTO_TCP or WA_PROTO_UDP) */
     uint16_t port;              /**< DNS-SD SRV record data, NOT part of the NAN publish itself:
                                      the transport port peers should connect to (must be non-zero).
@@ -439,10 +432,6 @@ typedef struct {
  */
 typedef struct {
     const char *service_type;   /**< Service type to look for, max 15 chars, without leading underscore */
-    const char *service_subtype;/**< Optional subtype label; NULL if unused. NOT used for
-                                     matching (matching is by service_type/proto only) —
-                                     filter matches in the application via
-                                     wa_peer_info_t::service_subtype instead. */
     wa_proto_t proto;           /**< Transport protocol (WA_PROTO_TCP or WA_PROTO_UDP) */
     uint32_t ttl_sec;           /**< Discovery window in seconds; 0 = no limit. Meant to
                                      bound the on-air subscribe activity (NAN subscribe TTL),

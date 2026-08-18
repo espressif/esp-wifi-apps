@@ -208,7 +208,6 @@ void wa_peer_fill_info(const wa_peer_rec_t *rec, wa_peer_info_t *out)
     memset(out, 0, sizeof(*out));
     strncpy(out->instance_name, rec->instance_name, sizeof(out->instance_name) - 1);
     strncpy(out->service_name, rec->service_name, sizeof(out->service_name) - 1);
-    strncpy(out->service_subtype, rec->service_subtype, sizeof(out->service_subtype) - 1);
     out->pairing_info = rec->pairing_info;
     out->already_paired = rec->already_paired;
 #if WA_PAIRING_SUPPORTED

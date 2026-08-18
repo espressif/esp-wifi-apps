@@ -302,7 +302,6 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
 #endif
     const wa_subscribe_cfg_t sub_cfg = {
         .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
-        .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
         .ttl_sec = 10,
         .stop_on_first_match = true,

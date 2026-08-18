@@ -27,8 +27,7 @@ static const char *TAG = "wifi_aware";
 
 ESP_EVENT_DEFINE_BASE(WA_EVENT);
 
-/* Documented length limit (see wifi_aware.h); WA_SERVICE_SUBTYPE_MAX_LEN
- * lives in wa_peer_i.h beside the peer-record buffer sized by it. */
+/* Documented length limit (see wifi_aware.h) */
 #define WA_SERVICE_TYPE_MAX_LEN     15
 
 static esp_err_t wa_validate_service_type(const char *service_type)
@@ -43,22 +42,6 @@ static esp_err_t wa_validate_service_type(const char *service_type)
     }
     if (strlen(service_type) > WA_SERVICE_TYPE_MAX_LEN) {
         ESP_LOGE(TAG, "service_type exceeds %d chars", WA_SERVICE_TYPE_MAX_LEN);
-        return ESP_ERR_INVALID_ARG;
-    }
-    return ESP_OK;
-}
-
-static esp_err_t wa_validate_service_subtype(const char *service_subtype)
-{
-    if (service_subtype == NULL) {
-        return ESP_OK;
-    }
-    if (service_subtype[0] == '_') {
-        ESP_LOGE(TAG, "service_subtype must not include a leading underscore (stack prepends it)");
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (strlen(service_subtype) > WA_SERVICE_SUBTYPE_MAX_LEN) {
-        ESP_LOGE(TAG, "service_subtype exceeds %d chars", WA_SERVICE_SUBTYPE_MAX_LEN);
         return ESP_ERR_INVALID_ARG;
     }
     return ESP_OK;
@@ -89,11 +72,7 @@ static esp_err_t wa_validate_publish_cfg(const wa_publish_cfg_t *cfg)
             return ESP_ERR_INVALID_ARG;
         }
     }
-    esp_err_t ret = wa_validate_service_type(cfg->service_type);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-    return wa_validate_service_subtype(cfg->service_subtype);
+    return wa_validate_service_type(cfg->service_type);
 }
 
 /* GSP Sub-attribute IDs from Wi-Fi Aware Spec Table 145 */
@@ -165,7 +144,6 @@ typedef struct {
     uint8_t svc_id;                 /* Driver publish/subscribe instance id */
     char service_name[ESP_WIFI_MAX_SVC_NAME_LEN];      /* DNS-SD "_type._proto" */
     char instance_name[WA_INSTANCE_NAME_MAX_LEN + 1];  /* Advertise instance name */
-    char service_subtype[WA_SERVICE_SUBTYPE_MAX_LEN + 1]; /* Advertise subtype; "" if none */
 
     /* Advertise role */
     char hostname[64];              /* SRV target hostname */
@@ -575,29 +553,10 @@ static esp_err_t parse_ssi_for_ptr_query(uint8_t nmi[6], const uint8_t *ssi, uin
     }
 
     if (service_name_ptr != NULL && service_name_len > 0) {
-        /* The peer may advertise the RFC 6763 subtype form
-         * "_<subtype>._sub._<type>._<proto>". Split it so service_name always
-         * holds the base "_<type>._<proto>" and the subtype lands in its own
-         * field for the application to filter on. */
-        char full[1 + WA_SERVICE_SUBTYPE_MAX_LEN + 6 + sizeof(record->service_name)];
-        size_t n = (service_name_len < sizeof(full) - 1)
-                       ? service_name_len : sizeof(full) - 1;
-        memcpy(full, service_name_ptr, n);
-        full[n] = '\0';
-
-        record->service_subtype[0] = '\0';
-        const char *base = full;
-        char *sub_marker = strstr(full, "._sub.");
-        if (full[0] == '_' && sub_marker != NULL) {
-            size_t sub_len = (size_t)(sub_marker - (full + 1));
-            if (sub_len > 0 && sub_len <= WA_SERVICE_SUBTYPE_MAX_LEN) {
-                memcpy(record->service_subtype, full + 1, sub_len);
-                record->service_subtype[sub_len] = '\0';
-                base = sub_marker + 6; /* skip "._sub." */
-            }
-        }
-        strncpy(record->service_name, base, sizeof(record->service_name) - 1);
-        record->service_name[sizeof(record->service_name) - 1] = '\0';
+        size_t n = (service_name_len < sizeof(record->service_name) - 1)
+                       ? service_name_len : sizeof(record->service_name) - 1;
+        memcpy(record->service_name, service_name_ptr, n);
+        record->service_name[n] = '\0';
     }
 
     if (instance_name_ptr != NULL && instance_name_len > 0) {
@@ -719,21 +678,17 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
  *
  * What goes on the air depends on the compatibility mode:
  * - Service Name (DNS-SD service type — not device-identifying) is always
- *   included for GSP interop. When @p service_subtype is given, it is
- *   folded in RFC 6763 form ("_<subtype>._sub._<type>._<proto>"); NAN-level
- *   matching is unaffected (the driver matches on the hashed service name,
- *   not this sub-attribute).
- * - Instance Name and the subtype are included only in Android compat mode,
- *   where the peer application lists matched services and needs a
- *   human-readable identity (callers pass NULL in other modes). Default and
- *   iOS modes follow the Apple Wi-Fi Aware guideline: no device-identifying
- *   information on the air outside an active pairing window.
+ *   included for GSP interop.
+ * - Instance Name is included only in Android compat mode, where the peer
+ *   application lists matched services and needs a human-readable identity
+ *   (callers pass NULL in other modes). Default and iOS modes follow the
+ *   Apple Wi-Fi Aware guideline: no device-identifying information on the
+ *   air outside an active pairing window.
  * - TextInfo (vendorName/modelName/pairingName) is included only while the
  *   publisher's pairing window is open (caller passes txt accordingly).
  *
  * @param service_name DNS-SD Service Type (e.g., "_ipp._tcp")
  * @param instance_name DNS-SD instance label to advertise; NULL to omit
- * @param service_subtype DNS-SD subtype label (no leading underscore); NULL to omit
  * @param txt TXT record buffer (already formatted per RFC 6763), NULL if none
  * @param txt_len Length of TXT record buffer
  * @param ssi_out Output buffer for SSI (caller must free)
@@ -742,7 +697,6 @@ static esp_err_t parse_ssi_for_srv_aaaa(const uint8_t *ssi, uint16_t ssi_len,
  */
 static esp_err_t get_ssi_for_ptr_record(const char *service_name,
                                         const char *instance_name,
-                                        const char *service_subtype,
                                         const uint8_t *txt, uint16_t txt_len,
                                         uint8_t **ssi_out, uint16_t *ssi_len_out)
 {
@@ -750,21 +704,9 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name,
         return ESP_ERR_INVALID_ARG;
     }
 
-    /* RFC 6763 subtype browse path: "_<subtype>._sub._<type>._<proto>" */
-    char subtyped_name[1 + WA_SERVICE_SUBTYPE_MAX_LEN + 6 + ESP_WIFI_MAX_SVC_NAME_LEN];
-    const char *ssi_service_name = service_name;
-    if (service_subtype != NULL && service_subtype[0] != '\0') {
-        int n = snprintf(subtyped_name, sizeof(subtyped_name), "_%s._sub.%s",
-                         service_subtype, service_name);
-        if (n < 0 || n >= (int)sizeof(subtyped_name)) {
-            return ESP_ERR_INVALID_ARG;
-        }
-        ssi_service_name = subtyped_name;
-    }
-
     /* Allocate buffer for SSI */
     uint16_t ssi_len = WA_WFA_SSI_HDR_LEN
-                       + strlen(ssi_service_name) + GSP_SUBATTR_HDR_LEN;
+                       + strlen(service_name) + GSP_SUBATTR_HDR_LEN;
 
     if (instance_name && instance_name[0] != '\0')
         ssi_len += strlen(instance_name) + GSP_SUBATTR_HDR_LEN;
@@ -783,7 +725,7 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name,
     ssi_ptr += add_ssi_gsp_attr(ssi_ptr);
 
     ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_SERVICE_NAME,
-                               ssi_service_name, strlen(ssi_service_name));
+                               service_name, strlen(service_name));
 
     if (instance_name && instance_name[0] != '\0') {
         ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_INSTANCE_NAME,
@@ -800,7 +742,7 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name,
     *ssi_len_out = ssi_len;
 
     ESP_LOGI(TAG, "Created PTR record SSI: service=%s, instance=%s, txt_len=%u, len=%u",
-             ssi_service_name,
+             service_name,
              (instance_name && instance_name[0]) ? instance_name : "(none)",
              txt_len, ssi_len);
 
@@ -1677,10 +1619,6 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
         if (v != ESP_OK) {
             return v;
         }
-        v = wa_validate_service_subtype(cfg->service_subtype);
-        if (v != ESP_OK) {
-            return v;
-        }
     }
 
     /* Configure NAN subscribe parameters */
@@ -1892,10 +1830,9 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
         timeout_ms = 10000;
     }
 
-    ESP_LOGI(TAG, "Connecting to peer "MACSTR" (instance=%s, subtype=%s, pairing_name=%s, publish_id=%u)",
+    ESP_LOGI(TAG, "Connecting to peer "MACSTR" (instance=%s, pairing_name=%s, publish_id=%u)",
              MAC2STR(rec->nmi),
              rec->instance_name[0] ? rec->instance_name : "(none)",
-             rec->service_subtype[0] ? rec->service_subtype : "(none)",
              rec->pairing_info.pairing_name[0] ? rec->pairing_info.pairing_name : "(none)",
              rec->publish_id);
 
@@ -2236,12 +2173,11 @@ static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
     }
 #endif
 
-    /* DNS-SD identity (instance name, subtype) goes on the air only in
-     * Android compat mode, where the peer application lists matched services.
-     * Default and iOS modes follow the Apple guideline: nameless SSI. */
+    /* The DNS-SD instance name goes on the air only in Android compat mode,
+     * where the peer application lists matched services. Default and iOS
+     * modes follow the Apple guideline: nameless SSI. */
     esp_err_t ret = get_ssi_for_ptr_record(ctx->service_name,
                                            WA_ANDROID_COMPAT ? ctx->instance_name : NULL,
-                                           WA_ANDROID_COMPAT ? ctx->service_subtype : NULL,
                                            txt_buf, txt_buf_len,
                                            &publish_cfg.ssi, &publish_cfg.ssi_len);
     free(txt_buf);
@@ -2324,12 +2260,8 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
     }
     strncpy(ctx->hostname, hostname, sizeof(ctx->hostname) - 1);
     strncpy(ctx->instance_name, instance_name, sizeof(ctx->instance_name) - 1);
-    if (cfg->service_subtype != NULL) {
-        strncpy(ctx->service_subtype, cfg->service_subtype, sizeof(ctx->service_subtype) - 1);
-    }
-    /* Base DNS-SD service name, the driver's matching input (hashed to the
-     * 6-byte NAN Service ID). Deliberately excludes the subtype: subtyped and
-     * plain peers must still match; the subtype travels only in the SSI. */
+    /* The DNS-SD service name, the driver's matching input (hashed to the
+     * 6-byte NAN Service ID). */
     int len = snprintf(ctx->service_name, sizeof(ctx->service_name), "_%s.%s",
                        service_type, proto_str);
     if (len < 0 || len >= (int)sizeof(ctx->service_name)) {

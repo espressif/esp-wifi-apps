@@ -196,7 +196,6 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
     const wa_publish_cfg_t pub_cfg = {
         .instance_name = CONFIG_EXAMPLE_INSTANCE_NAME,
         .service_type = CONFIG_EXAMPLE_SERVICE_TYPE,
-        .service_subtype = NULL,
         .proto = WA_PROTO_UDP,
         .port = CONFIG_EXAMPLE_PORT,
         .ttl_sec = 0,
