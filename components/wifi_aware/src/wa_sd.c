@@ -1823,8 +1823,15 @@ static esp_err_t wa_send_ndp_request(wa_peer_rec_t *rec, wa_peer_handle_t peer)
 
 esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endpoint_t *out)
 {
+    /* Hold the API mutex while setting up and sending the request, so a
+     * concurrent wifi_aware_deinit() cannot tear the stack down under us.
+     * We let go of it before the long wait below on purpose: deinit needs
+     * this same mutex to cancel that wait, so sleeping while holding it
+     * would leave both tasks stuck. */
+    wa_api_lock();
     wa_peer_rec_t *rec = wa_peer_lookup(peer);
     if (rec == NULL) {
+        wa_api_unlock();
         ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
         return ESP_ERR_NOT_FOUND;
     }
@@ -1845,6 +1852,7 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
     if (rec->connect_sem == NULL) {
         SemaphoreHandle_t sem = xSemaphoreCreateBinary();
         if (sem == NULL) {
+            wa_api_unlock();
             ESP_LOGE(TAG, "Failed to create NDP-confirm semaphore");
             return ESP_ERR_NO_MEM;
         }
@@ -1862,6 +1870,7 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
     xSemaphoreTake(rec->connect_sem, 0);
 
     esp_err_t ret = wa_send_ndp_request(rec, peer);
+    wa_api_unlock();
     if (ret != ESP_OK) {
         return ret;
     }
@@ -1929,13 +1938,24 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
     ESP_LOGI(TAG, "Datapath ready");
 
     if (out != NULL) {
-        /* Copy the endpoint fields under the lock: the record can be freed
-         * and re-used during the IPv6 wait above. */
+        /* wifi_aware_deinit() may have run while we waited. It destroys the
+         * netif and clears s_nan_netif while holding this mutex, so once we
+         * have the mutex there are only two clean outcomes: the netif is
+         * still alive (and deinit will wait its turn), or it is already
+         * NULL. It can never be half-destroyed under our feet. */
+        wa_api_lock();
+        if (s_nan_netif == NULL) {
+            wa_api_unlock();
+            return ESP_ERR_INVALID_STATE;   /* deinit tore the interface down */
+        }
+        /* Copy the endpoint fields under the pool lock: the record can be
+         * freed and re-used during the IPv6 wait above. */
         ip6_addr_t addr;
         uint16_t port;
         wa_peer_lock();
         if (wa_peer_lookup(peer) != rec) {
             wa_peer_unlock();
+            wa_api_unlock();
             return ESP_ERR_NOT_FOUND;
         }
         addr = rec->ipv6_addr;
@@ -1943,6 +1963,7 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
         wa_peer_unlock();
 
         wa_fill_endpoint(&addr, port, out);
+        wa_api_unlock();
         ESP_LOGI(TAG, "Resolved port: %u", out->port);
     }
 
@@ -1951,17 +1972,24 @@ esp_err_t wifi_aware_connect(wa_peer_handle_t peer, uint32_t timeout_ms, wa_endp
 
 esp_err_t wifi_aware_connect_async(wa_peer_handle_t peer)
 {
+    /* Serialised against wifi_aware_deinit() like wifi_aware_connect(). */
+    wa_api_lock();
     wa_peer_rec_t *rec = wa_peer_lookup(peer);
     if (rec == NULL) {
+        wa_api_unlock();
         ESP_LOGE(TAG, "Unknown peer handle 0x%08lx", (unsigned long)peer);
         return ESP_ERR_NOT_FOUND;
     }
-    return wa_send_ndp_request(rec, peer);
+    esp_err_t ret = wa_send_ndp_request(rec, peer);
+    wa_api_unlock();
+    return ret;
 }
 
 esp_err_t wifi_aware_disconnect(wa_peer_handle_t peer)
 {
-    /* Snapshot under the lock: a freed-and-reused slot must not send a
+    /* Serialised against wifi_aware_deinit() like the other session APIs. */
+    wa_api_lock();
+    /* Snapshot under the pool lock: a freed-and-reused slot must not send a
      * datapath-end for some other peer's live NDP. */
     uint8_t ndp_id;
     uint8_t nmi[ETH_ALEN];
@@ -1969,6 +1997,7 @@ esp_err_t wifi_aware_disconnect(wa_peer_handle_t peer)
     wa_peer_rec_t *rec = wa_peer_lookup(peer);
     if (rec == NULL) {
         wa_peer_unlock();
+        wa_api_unlock();
         return ESP_ERR_NOT_FOUND;
     }
     ndp_id = rec->ndp_id;
@@ -1976,6 +2005,7 @@ esp_err_t wifi_aware_disconnect(wa_peer_handle_t peer)
     wa_peer_unlock();
 
     if (ndp_id == 0) {
+        wa_api_unlock();
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -1983,6 +2013,7 @@ esp_err_t wifi_aware_disconnect(wa_peer_handle_t peer)
     end.ndp_id = ndp_id;
     memcpy(end.peer_mac, nmi, ETH_ALEN);
     esp_err_t ret = esp_wifi_nan_datapath_end(&end);
+    wa_api_unlock();
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "Ended datapath ndp_id=%u with "MACSTR, end.ndp_id, MAC2STR(end.peer_mac));
     }
