@@ -160,6 +160,29 @@ session's lifetime.
 
 ESP32, ESP32-S2, ESP32-C5, ESP32-C61 (requires SoC with Wi-Fi NAN support).
 
+## Supported ESP-IDF versions
+
+The component needs the driver's NAN extended-SSI support, which was
+backported to the maintained v5.x release branches. The build detects it and
+fails with a clear error on releases that predate it.
+
+| ESP-IDF release | Supported from | What works |
+| --- | --- | --- |
+| v6.1 and later | every release | Everything: discovery, secured NDP (passphrase), NAN pairing, compat modes |
+| v6.0 | every release | Discovery + open datapaths |
+| v5.5 | every release | Discovery + open datapaths |
+| v5.4 | v5.4.2 | Discovery + open datapaths |
+| v5.3 | v5.3.4 | Discovery + open datapaths |
+| v5.2 | v5.2.6 | Discovery + open datapaths |
+| v5.1 and older | not supported | — |
+
+"Discovery + open datapaths" is the full flow minus security: DNS-SD
+service matching, the record exchange (including the peer's port) and the
+resolved IPv6 endpoint all work; the datapath is simply unencrypted.
+Secured NDP (`CONFIG_ESP_WIFI_NAN_SECURITY`), NAN pairing
+(`CONFIG_ESP_WIFI_NAN_PAIRING`), the `CONFIG_WIFI_AWARE_COMPAT_MODE`
+choices, NDPE and protected NAN group frames all arrived in v6.1.
+
 ## How to Use
 
 Wi-Fi is owned by the application: call `esp_wifi_init()` before
@@ -244,9 +267,7 @@ DCEA capability bits) are available any time via
 
 ## Requirements
 
-- ESP-IDF >= 6.0 (the `CONFIG_WIFI_AWARE_COMPAT_MODE` choices and protected
-  NAN group frames need >= 6.1)
-- Wi-Fi NAN enabled (`CONFIG_ESP_WIFI_NAN_SYNC_ENABLE=y`)
+- A supported ESP-IDF release (table above)
+- Wi-Fi NAN enabled: `CONFIG_ESP_WIFI_NAN_SYNC_ENABLE=y` on v6.x
+  (`CONFIG_ESP_WIFI_NAN_ENABLE=y` on v5.x)
 - IPv6 enabled (`CONFIG_LWIP_IPV6=y`)
-- Pairing: `CONFIG_ESP_WIFI_NAN_PAIRING=y`; secured NDP:
-  `CONFIG_ESP_WIFI_NAN_SECURITY=y`
