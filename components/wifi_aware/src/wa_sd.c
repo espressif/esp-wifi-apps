@@ -1762,7 +1762,7 @@ esp_err_t wifi_aware_discover(const wa_subscribe_cfg_t *cfg, wa_session_handle_t
     }
     wa_api_unlock();
 
-    ESP_LOGI(TAG, "NAN service subscription started successfully (ID: %d, service: %s)", sub_id, subscribe_cfg.service_name);
+    ESP_LOGI(TAG, "NAN service subscription started successfully (subscribe_id: %d, service: %s)", sub_id, subscribe_cfg.service_name);
     if (timeout == 0) {
         /* ttl == 0: no discovery timeout, discovery runs until explicitly stopped */
         ESP_LOGI(TAG, "Live discovery active (no timeout, runs until stopped)%s",
@@ -2202,7 +2202,7 @@ static esp_err_t wa_publish_ctx(wa_service_ctx_t *ctx)
     }
     ctx->svc_id = pub_id;
 
-    ESP_LOGI(TAG, "NAN service published successfully (ID: %d, service: %s, port: %u, pairable: %d)",
+    ESP_LOGI(TAG, "NAN service published successfully (publish_id: %d, service: %s, port: %u, pairable: %d)",
              pub_id, ctx->service_name, ctx->port, ctx->pairing_mode_active);
     return ESP_OK;
 }
