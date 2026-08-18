@@ -30,18 +30,18 @@ sequenceDiagram
         App->>WA: example_wifi_aware_connect(&addr, &port, &netif, erase)
         WA->>WA: wifi_aware_init(trigger=WA_TRIGGER_NONE)
         WA->>WA: register WA_EVENT_BOOTSTRAP_COMPLETED
-        WA->>WA: register WIFI_EVENT_NAN_PAIRING_CONFIRM
-        WA->>Pub: wifi_aware_service_discover(svc, security, match)
-        Pub-->>WA: discovery callback: wa_matched_peer_t
+        WA->>WA: register WA_EVENT_PAIRING_CONFIRMED
+        WA->>Pub: wifi_aware_discover(cfg, &session)
+        Pub-->>WA: discovery callback(session, peer, info)
 
         alt PIN-pairing security enabled
-            WA->>Pub: wifi_aware_bootstrap_request(instance, WA_BOOTSTRAP_PINCODE)
+            WA->>Pub: wifi_aware_pairing_bootstrap_request(peer, WA_BOOTSTRAP_PINCODE)
             Pub-->>WA: WA_EVENT_BOOTSTRAP_COMPLETED (accepted)
-            WA->>Pub: wifi_aware_pairing_start(pin)
-            Pub-->>WA: WIFI_EVENT_NAN_PAIRING_CONFIRM (accepted)
+            WA->>Pub: wifi_aware_pairing_start(peer, pin)
+            Pub-->>WA: WA_EVENT_PAIRING_CONFIRMED (accepted)
         end
 
-        WA->>Pub: wifi_aware_request_connection(instance, &addr, &port)
+        WA->>Pub: wifi_aware_connect(peer, 0, &endpoint)
         Pub-->>WA: IPv6 link-local + port
         WA-->>App: ESP_OK, peer endpoint + NAN netif index
 
