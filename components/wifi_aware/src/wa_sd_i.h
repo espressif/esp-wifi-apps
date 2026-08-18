@@ -23,7 +23,6 @@
 
 /* Shared state (defined in wa_init.c, used in wa_sd.c) */
 extern esp_netif_t *s_nan_netif;
-extern const char *s_config_hostname;
 
 /* Component-wide peer-platform compatibility (Kconfig choice) */
 #ifdef CONFIG_WIFI_AWARE_COMPAT_ANDROID

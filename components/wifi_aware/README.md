@@ -171,7 +171,6 @@ Wi-Fi is owned by the application: call `esp_wifi_init()` before
 #include "wifi_aware.h"
 
 const wa_init_config_t init_cfg = {
-    .hostname = "my-device",
     .use_nvs_for_caching = true,
 };
 wifi_aware_init(&init_cfg);

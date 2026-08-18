@@ -10,8 +10,6 @@
 #include <stdbool.h>
 #include "esp_err.h"
 
-extern char *s_hostname;
-
 /* Start (or restart) Wi-Fi Aware advertisement and pairing.
  * Pass true to erase cached pairing credentials first (BOOT long-press). */
 esp_err_t example_wifi_aware_start(bool erase_previous_pairing);

@@ -151,13 +151,6 @@ typedef enum {
  */
 typedef struct {
     wa_trigger_t trigger;   /**< External trigger source (currently WA_TRIGGER_NONE only) */
-    const char *hostname;   /**< Device hostname: the DNS-SD SRV target ("which device"),
-                                 device-level and shared by all advertised services. Must be
-                                 unique per device. Required for advertising. Sent in the SRV
-                                 response only in Android compat mode; other modes keep it
-                                 local (nameless-SSI rule) — peers resolve the address from
-                                 the datapath's IPv6 TLV, not from this name. Stored by
-                                 reference: must stay valid until wifi_aware_deinit(). */
     bool use_nvs_for_caching; /**< Persist peer NIK/NPK to NVS across reboots (pairing builds only) */
     bool erase_old_creds;   /**< Erase saved NAN pairing credentials before starting (pairing builds only) */
 } wa_init_config_t;
@@ -448,7 +441,7 @@ typedef struct {
 /**
  * @brief Initialize Wi-Fi Aware
  *
- * @param config Init configuration. Can be NULL for defaults (WA_TRIGGER_NONE, no hostname).
+ * @param config Init configuration. Can be NULL for defaults (WA_TRIGGER_NONE).
  * @return ESP_OK on success, error code otherwise
  */
 esp_err_t wifi_aware_init(const wa_init_config_t *config);

@@ -15,7 +15,6 @@
 static const char *TAG = "wifi_aware";
 
 /* Init config and NAN netif (shared with wa_sd.c via wa_sd_i.h) */
-const char *s_config_hostname = NULL;
 esp_netif_t *s_nan_netif = NULL;
 
 /* Whether wifi_aware_init() created s_nan_netif (vs. adopting one the
@@ -42,13 +41,10 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #endif
 
     if (config != NULL) {
-        s_config_hostname = config->hostname;
         trigger = config->trigger;
 #if WA_PAIRING_SUPPORTED
         erase_old_creds = config->erase_old_creds;
 #endif
-    } else {
-        s_config_hostname = NULL;
     }
 
     /* Sanity check the trigger value (only WA_TRIGGER_NONE is supported today) */

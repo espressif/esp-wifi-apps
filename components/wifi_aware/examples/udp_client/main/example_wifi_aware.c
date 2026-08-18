@@ -241,7 +241,6 @@ esp_err_t example_wifi_aware_connect(ip6_addr_t *out_addr, uint16_t *out_port,
 #endif
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
-        .hostname = NULL,
         .erase_old_creds = erase_old,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         .use_nvs_for_caching = true,

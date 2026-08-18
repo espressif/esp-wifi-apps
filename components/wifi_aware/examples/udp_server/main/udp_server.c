@@ -28,7 +28,6 @@
 
 #define PORT CONFIG_EXAMPLE_PORT
 
-char *s_hostname;
 static const char *TAG = "udp_server";
 
 static void udp_server_task(void *pvParameters);
@@ -138,13 +137,6 @@ void app_main(void)
 
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_GOT_IP6,
                                                &got_ip6_handler, NULL));
-
-    /* Build a unique hostname from the base MAC (SRV target for advertising). */
-    uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_BASE);
-    if (-1 == asprintf(&s_hostname, "ESP-HOST-%02X%02X%02X", mac[3], mac[4], mac[5])) {
-        abort();
-    }
 
     wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_cfg));

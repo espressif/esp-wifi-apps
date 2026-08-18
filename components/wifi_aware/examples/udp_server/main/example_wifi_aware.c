@@ -142,7 +142,6 @@ esp_err_t example_wifi_aware_start(bool erase_previous_pairing)
 #endif
     const wa_init_config_t wa_cfg = {
         .trigger = WA_TRIGGER_NONE,
-        .hostname = s_hostname,
         .erase_old_creds = erase_old,
 #ifdef CONFIG_EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         .use_nvs_for_caching = true,

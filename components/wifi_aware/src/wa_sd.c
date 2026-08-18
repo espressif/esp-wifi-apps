@@ -146,7 +146,6 @@ typedef struct {
     char instance_name[WA_INSTANCE_NAME_MAX_LEN + 1];  /* Advertise instance name */
 
     /* Advertise role */
-    char hostname[64];              /* SRV target hostname */
     uint16_t port;                  /* Service port */
     uint32_t ttl;                   /* Publish TTL in seconds (0 = until stopped) */
     wa_pairing_info_t pairing_info; /* TXT identity while the pairing window is open */
@@ -755,21 +754,24 @@ static esp_err_t get_ssi_for_ptr_record(const char *service_name,
  * This creates the Service Specific Info for an SRV/AAAA response containing:
  * - Transport Port (port number)
  * - Service Name (DNS-SD service type)
- * - SRV target hostname, when @p hostname is given (Android compat mode only —
- *   callers pass NULL otherwise, matching the nameless-SSI rule for the other
- *   modes). It rides in the Instance Name sub-attribute id, which in the SRV
- *   context names the target host — the same slot our SRV parser reads a
- *   foreign publisher's hostname from.
+ * - The service's instance name as the SRV target, when @p instance_name is
+ *   given (Android compat mode only — callers pass NULL otherwise, matching
+ *   the nameless-SSI rule for the other modes). There is no separate device
+ *   hostname: nothing on NAN resolves an address from a host name (the
+ *   datapath's IPv6 TLV carries the address), so each service's SRV target
+ *   is simply its own display name. It rides in the Instance Name
+ *   sub-attribute id — the same slot our SRV parser reads a foreign
+ *   publisher's SRV target from.
  *
  * @param service_name DNS-SD service name (e.g., "_ipp._tcp")
  * @param port Port number where service is listening
- * @param hostname SRV target hostname to include; NULL to omit
+ * @param instance_name SRV target to include; NULL to omit
  * @param ssi_out Output buffer for SSI (caller must free)
  * @param ssi_len_out Output length of SSI
  * @return ESP_OK on success, error code otherwise
  */
 static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
-                                        const char *hostname,
+                                        const char *instance_name,
                                         uint8_t **ssi_out, uint16_t *ssi_len_out)
 {
     if (service_name == NULL || ssi_out == NULL || ssi_len_out == NULL) {
@@ -781,8 +783,8 @@ static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
                        + strlen(service_name) + GSP_SUBATTR_HDR_LEN //Service Name sub-attr
                        + 2 + GSP_SUBATTR_HDR_LEN  //Transport Port sub-attr
                        + 1 + GSP_SUBATTR_HDR_LEN; //Transport Protocol sub-attr
-    if (hostname && hostname[0] != '\0')
-        ssi_len += strlen(hostname) + GSP_SUBATTR_HDR_LEN; //Hostname sub-attr
+    if (instance_name && instance_name[0] != '\0')
+        ssi_len += strlen(instance_name) + GSP_SUBATTR_HDR_LEN; //SRV target sub-attr
 
     uint8_t *ssi = calloc(1, ssi_len);
     if (ssi == NULL) {
@@ -805,17 +807,17 @@ static esp_err_t get_ssi_for_srv_record(const char *service_name, uint16_t port,
     ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_SERVICE_NAME,
                                service_name, strlen(service_name));
 
-    if (hostname && hostname[0] != '\0') {
+    if (instance_name && instance_name[0] != '\0') {
         ssi_ptr += add_gsp_subattr(ssi_ptr, GSP_SUBATTR_INSTANCE_NAME,
-                                   hostname, strlen(hostname));
+                                   instance_name, strlen(instance_name));
     }
 
     *ssi_out = ssi;
     *ssi_len_out = ssi_len;
 
-    ESP_LOGI(TAG, "Created SRV record SSI: service_name=%s, port=%u, host=%s, len=%u",
+    ESP_LOGI(TAG, "Created SRV record SSI: service_name=%s, port=%u, instance=%s, len=%u",
              service_name, port,
-             (hostname && hostname[0]) ? hostname : "(none)", ssi_len);
+             (instance_name && instance_name[0]) ? instance_name : "(none)", ssi_len);
 
     return ESP_OK;
 }
@@ -1064,14 +1066,14 @@ static void nan_receive_event_handler(void *arg, esp_event_base_t event_base,
             return;
         }
 
-        ESP_LOGI(TAG, "SRV query received (empty GSP), responding with SRV record (host=%s, port=%u)",
-                 pub_info->hostname, pub_info->port);
+        ESP_LOGI(TAG, "SRV query received (empty GSP), responding with SRV record (instance=%s, port=%u)",
+                 pub_info->instance_name, pub_info->port);
 
         /* Create and send SRV record */
         uint8_t *srv_ssi = NULL;
         uint16_t srv_ssi_len = 0;
         esp_err_t ret = get_ssi_for_srv_record(pub_info->service_name, pub_info->port,
-                                               WA_ANDROID_COMPAT ? pub_info->hostname : NULL,
+                                               WA_ANDROID_COMPAT ? pub_info->instance_name : NULL,
                                                &srv_ssi, &srv_ssi_len);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SRV record SSI");
@@ -1187,7 +1189,7 @@ static void nan_ndp_indication_event_handler(void *arg, esp_event_base_t event_b
             ESP_LOGE(TAG, "No published service info for publish_id=%u, rejecting", evt->publish_id);
             accept = false;
         } else if (get_ssi_for_srv_record(pub_info->service_name, pub_info->port,
-                                          WA_ANDROID_COMPAT ? pub_info->hostname : NULL,
+                                          WA_ANDROID_COMPAT ? pub_info->instance_name : NULL,
                                           &ssi, &ssi_len) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to create SSI for SRV record, rejecting");
             accept = false;
@@ -2234,14 +2236,9 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
     const char *service_type = cfg->service_type;
     wa_proto_t proto = cfg->proto;
 
-    const char *hostname = s_config_hostname;
-    if (hostname == NULL) {
-        ESP_LOGE(TAG, "Hostname not configured (wa_init_config_t.hostname is NULL)");
-        return ESP_ERR_INVALID_ARG;
-    }
     const char *proto_str = wa_proto_str(proto);
-    ESP_LOGI(TAG, "Starting advertisement: host=%s, instance=%s, service=%s.%s, port=%u, timeout=%lu s",
-             hostname, instance_name, service_type, proto_str, port, timeout);
+    ESP_LOGI(TAG, "Starting advertisement: instance=%s, service=%s.%s, port=%u, timeout=%lu s",
+             instance_name, service_type, proto_str, port, timeout);
 
     /* Fill the context first: the publish parameters are built entirely from
      * it (wa_publish_ctx). */
@@ -2258,7 +2255,6 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
     if (security != NULL) {
         ctx->security = *security;
     }
-    strncpy(ctx->hostname, hostname, sizeof(ctx->hostname) - 1);
     strncpy(ctx->instance_name, instance_name, sizeof(ctx->instance_name) - 1);
     /* The DNS-SD service name, the driver's matching input (hashed to the
      * 6-byte NAN Service ID). */

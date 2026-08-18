@@ -23,10 +23,9 @@ sequenceDiagram
 
     App->>App: nvs_flash_init / esp_netif_init / event_loop
     App->>App: register IP_EVENT_GOT_IP6 handler
-    App->>App: build hostname from base MAC
     App->>App: esp_wifi_init()
     App->>WA: example_wifi_aware_start(erase=false)
-    WA->>WA: wifi_aware_init(trigger=WA_TRIGGER_NONE, hostname)
+    WA->>WA: wifi_aware_init(trigger=WA_TRIGGER_NONE)
     WA->>WA: register WA_EVENT_BOOTSTRAP_INDICATION
     WA->>WA: wifi_aware_service_advertise(svc, port, security, 0)
     Note over WA,Peer: Service advertised over NAN
