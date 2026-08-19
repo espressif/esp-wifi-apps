@@ -16,8 +16,8 @@ tag-triggered registry upload (`.github/workflows/publish_component.yml`).
 components/wifi_aware/        the only component today
   include/wifi_aware.h        the entire public API — start here
   src/                        implementation (private, PRIV_INCLUDE_DIRS)
-  Kconfig                     compat-mode choice, pairing option, peer-pool size
-  idf_component.yml           manifest; declares idf >= 5.2
+  Kconfig                     compatibility-mode choice, peer-pool size
+  idf_component.yml           manifest; declares idf >= 5.3.4
   examples/udp_server/        publisher: advertises, responds, echoes UDP
     CMakePresets.json         human --preset ios / android / default (IDF 6+)
     sdkconfig.defaults        open NAN (idf.py / human default)
@@ -47,7 +47,7 @@ no DHCP, no internet.
 | `include/wifi_aware.h` | Public API, event set, all config structs. Heavily commented — read it first, it is the design document. |
 | `src/wa_sd.c` | The core. Publish/subscribe, SSI/TXT/SRV encoding, follow-ups, NDP setup and confirm, GOT_IP6 handling, event posting. |
 | `src/wa_peer.c` | Fixed-pool peer records and handle allocation/validation. |
-| `src/wa_pairing.c` | Bootstrap negotiation, PASN pairing and verification. Only compiled when `CONFIG_WIFI_AWARE_PAIRING` is set. |
+| `src/wa_pairing.c` | Bootstrap negotiation, PASN pairing and verification. Only compiled when `CONFIG_ESP_WIFI_NAN_PAIRING` is set. |
 | `src/wa_init.c` | `wifi_aware_init()`/`deinit()`, NAN start/stop, netif ownership. |
 | `src/wa_sd_i.h`, `src/wa_peer_i.h` | Internal shared state and the peer-pool design notes. |
 
@@ -58,7 +58,8 @@ Everything is addressed by two opaque handles, never by name:
 - `wa_peer_handle_t` — one peer for one *encounter*, for one **local session**.
   Encoded as `(generation << 8) | (slot + 1)`, with generation masked by
   `WA_HANDLE_GEN_MASK` (24 bits; wraps). Pool size is
-  `CONFIG_WIFI_AWARE_MAX_PEERS` (default 8, `_Static_assert` ≤ 255) in
+  `CONFIG_WIFI_AWARE_MAX_PEER_RECORDS` (default 8, Kconfig range 1–32;
+  `_Static_assert` ≤ 255) in
   `wa_peer_i.h`. Allocating a slot bumps its generation, so a stale handle can
   never alias a newer peer — lookups return `ESP_ERR_NOT_FOUND`. `WA_PEER_NONE`
   (0) is never valid.
@@ -89,7 +90,7 @@ sequenceDiagram
     participant P as Publisher (responder)
 
     S->>S: esp_wifi_init() then wifi_aware_init(cfg)
-    P->>P: esp_wifi_init() then wifi_aware_init(cfg with hostname)
+    P->>P: esp_wifi_init() then wifi_aware_init(cfg)
     P->>P: wifi_aware_advertise(&pub_cfg, &session)
     S->>S: wifi_aware_discover(&sub_cfg, &session)
 
@@ -158,9 +159,10 @@ pattern, and the rule is repeated at the top of the event enum in the header.
 
 Also relevant: `wifi_aware_init()` adopts an existing NAN netif
 (`esp_netif_get_handle_from_ifkey(WA_NETIF_KEY)`) rather than creating a second
-one, which is what stopped a re-init assert. Note the asymmetry — `wifi_aware_deinit()`
-calls `esp_netif_destroy()` unconditionally, so an application-created netif is
-destroyed by a component it only lent the interface to.
+one, which is what stopped a re-init assert. `wifi_aware_deinit()` destroys that
+netif only when this component created it (`s_created_netif`). An
+application-created netif is left in place — destroying it unconditionally was
+the earlier bug (the component freed an interface it had only borrowed).
 
 ### 3. Semaphore waits must be re-validated after every wake
 
@@ -217,13 +219,15 @@ service info.
 
 | Feature | Gate | Availability |
 | --- | --- | --- |
-| Baseline component | `idf_component.yml` | >= 5.2 |
+| Baseline component | `idf_component.yml` / `ESP_WIFI_MAX_SVC_SSI_LEN` | >= 5.3.4 (v5.4.2+ on the 5.4 line) |
 | NDPE support | `WA_NDPE_SUPPORT` | >= 6.1 |
 | Group management protection | `WA_GROUP_MGMT_PROT_SUPPORTED` | >= 6.1 |
-| iOS / Android compat mode | `WA_COMPAT_MODE_SUPPORTED` | >= 6.1 **and** `CONFIG_ESP_WIFI_NAN_SYNC_ENABLE` |
+| Driver compatibility knob | `WA_COMPATIBILITY_MODE_SUPPORTED` | >= 6.1 **and** `CONFIG_ESP_WIFI_NAN_SYNC_ENABLE` |
+| iOS compatibility choice | `CONFIG_WIFI_AWARE_COMPATIBILITY_IOS` | hidden unless `CONFIG_ESP_WIFI_NAN_PAIRING`; `#error` before 6.1 |
+| Android compatibility choice | `CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID` | any supported IDF (driver tweaks only from 6.1) |
 | Static ND6 entries (skips the GOT_IP6 wait) | `CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES` | >= 6.1 |
 | Secured NDP | `WA_SECURE_NDP_SUPPORTED` | `CONFIG_ESP_WIFI_NAN_SECURITY` |
-| Pairing | `WA_PAIRING_SUPPORTED` | `CONFIG_WIFI_AWARE_PAIRING` (depends on `CONFIG_ESP_WIFI_NAN_PAIRING`; default n under Android compat, can be enabled) |
+| Pairing | `WA_PAIRING_SUPPORTED` | `CONFIG_ESP_WIFI_NAN_PAIRING`; examples opt in with `CONFIG_EXAMPLE_WA_PAIRING` (default n under Android compatibility) |
 
 Two consequences worth internalising:
 
@@ -231,23 +235,28 @@ Two consequences worth internalising:
   not exist before 6.1, where the select silently no-ops. That is *why* the legacy
   GOT_IP6 path still compiles in on older IDF, and why unknown-symbol warnings are
   whitelisted in `.idf_build_apps.toml`.
-- Pairing is compiled only when `CONFIG_WIFI_AWARE_PAIRING` is set
-  (`CMakeLists.txt` drops `wa_pairing.c` otherwise). Android compat defaults that
-  option off (passphrase NDP) but does not compile pairing out forever — some
-  Android peers (e.g. Galaxy S25) can opt in. Code guarded by
-  `WA_PAIRING_SUPPORTED` must have a passphrase or open fallback; the examples do.
+- Pairing is compiled only when `CONFIG_ESP_WIFI_NAN_PAIRING` is set
+  (`CMakeLists.txt` drops `wa_pairing.c` otherwise). Whether a session uses
+  pairing is `wa_dp_security_cfg_t::mode`; the examples expose that as
+  `CONFIG_EXAMPLE_WA_PAIRING`, which defaults off in Android compatibility
+  (passphrase NDP) but can be enabled for Android peers that support pairing
+  (e.g. Galaxy S25). Code guarded by `WA_PAIRING_SUPPORTED` must have a
+  passphrase or open fallback; the examples do.
 
 ### 10. CI does not cover the newest code paths
 
-`.gitlab/ci/build.yml` builds against IDF v5.2 through v6.0 — the `build:idf-v6.1`
-job is commented out pending a stable image. Everything gated on >= 6.1 (compat
-modes, NDPE, group management protection, static ND6) is therefore **never
-compiled in CI**. Build locally against 6.1 before claiming such a change works.
+`.gitlab/ci/build.yml` builds against IDF v5.3 through v6.0 for **esp32
+only** — the `build:idf-v6.1` job is commented out pending a stable image.
+Everything gated on >= 6.1 (iOS compatibility, the driver compatibility
+knob, NDPE, group management protection, static ND6) is therefore **never
+compiled in CI**. Android compatibility can be selected on older IDFs, but
+CI does not build that overlay. Build locally against 6.1 before claiming
+a 6.1-only change works.
 
-HIL (`target-tests.yml`) is **esp32s2-only** and parametrizes pairing / password /
+HIL (`target-tests.yml`) is **esp32-only** and parametrizes pairing / password /
 default (open) as `build_<target>_<config>`. Do not pass `--build-dir`.
 iOS/Android overlays are human `idf.py --preset` profiles on `udp_server` only,
-not CI. Expect strings follow `dut.app.sdkconfig` (`WIFI_AWARE_PAIRING`, no
+not CI. Expect strings follow `dut.app.sdkconfig` (`EXAMPLE_WA_PAIRING`, no
 `CONFIG_` prefix — that is how `sdkconfig.json` is keyed). IDF versions that
 ignore the pairing Kconfig still match the open-path logs, so the
 pairing/password cases on v6.0 artifacts run as open.
@@ -259,11 +268,11 @@ it yourself:
 ```bash
 # build both examples for a target (emits pairing, password, default)
 pip install idf-build-apps
-idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32s2
+idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
 
 # two-board round trip (from the repo root); do not pass --build-dir
 pytest -s components/wifi_aware/examples/pytest_udp_wifi_aware.py \
-  --target esp32s2
+  --target esp32
 ```
 
 The pytest asserts on **log strings emitted by the component and the examples**

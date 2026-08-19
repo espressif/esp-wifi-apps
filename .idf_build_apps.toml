@@ -19,6 +19,7 @@ keep_going = true
 ignore_warning_strs = [
     "unknown kconfig symbol 'ESP_WIFI_NAN_SECURITY'",
     "unknown kconfig symbol 'ESP_WIFI_NAN_PAIRING'",
+    "unknown kconfig symbol 'EXAMPLE_WA_PAIRING'",
     "unknown kconfig symbol 'LWIP_ND6_SUPPORT_STATIC_ENTRIES'",
 ]
 

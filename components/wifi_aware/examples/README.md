@@ -33,10 +33,12 @@ of `0`**.
 
 ### Peer compatibility mode
 
-The examples follow the component-wide `CONFIG_WIFI_AWARE_COMPAT_MODE` Kconfig
-choice. **iOS** and **Android** require ESP-IDF v6.1 with
-`CONFIG_ESP_WIFI_NAN_SYNC_ENABLE`; the build stops with an `#error` otherwise.
-Android mode defaults pairing off (`CONFIG_WIFI_AWARE_PAIRING`) because most
+The examples follow the component-wide `CONFIG_WIFI_AWARE_COMPATIBILITY_MODE`
+Kconfig choice. **iOS** requires ESP-IDF v6.1 with NAN pairing
+(`CONFIG_ESP_WIFI_NAN_PAIRING`); the build stops with an `#error` otherwise.
+**Android** can be selected on any supported release: component-level behaviors
+always apply, and the driver-level compatibility knob is used from v6.1.
+Android mode defaults pairing off (`CONFIG_EXAMPLE_WA_PAIRING`) because most
 Android peers do not support it; datapaths then use passphrase-secured NDP.
 
 ### Supported targets
@@ -61,7 +63,7 @@ the same host: `dut[0]` flashes `udp_server`, `dut[1]` flashes `udp_client`, and
 the test asserts a UDP round trip for each of the three build configs
 (`pairing`, `password`, `default` / open) from the device logs.
 
-Prerequisites: two boards of the same target (ESP32-S2 or ESP32-C5) connected
+Prerequisites: two boards of the same target (ESP32) connected
 to the host, and the ESP-IDF environment exported (`. $IDF_PATH/export.sh`).
 IDF v6+ firmware needs **pytest-embedded 2.8+** (and its esptool 5.x dep):
 pytest-embedded 1.x + esptool 4.x reject hyphenated `--before default-reset`
@@ -74,11 +76,11 @@ python -m pip install -r components/wifi_aware/examples/requirements.txt
 # 2. Build both examples for your target. idf-build-apps writes
 #    build_<target>_{pairing,password,default} for each app.
 pip install idf-build-apps
-idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32c5
+idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
 
 # 3. Run the test (from the repo root). Do not pass --build-dir; the suite
 #    parametrizes it. conftest.py sets --count 2, bench ports when present,
 #    and --erase-all when not passed. --target must match the build.
 pytest -s components/wifi_aware/examples/pytest_udp_wifi_aware.py \
-  --target esp32c5
+  --target esp32
 ```

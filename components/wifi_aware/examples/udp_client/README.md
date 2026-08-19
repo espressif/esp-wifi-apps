@@ -4,14 +4,16 @@
 | ----------------- | ----- | -------- | --------- | -------- | --------- |
 
 Subscriber side of the [`wifi_aware`](../../) UDP demo. This example discovers the
-`ESP-Demo` / `_esp-demo._udp` service advertised by `udp_server`, runs the PIN-code bootstrap + pairing
-exchange, resolves the peer's IPv6 link-local address + port, then periodically sends a UDP message and
-reads the echoed reply. All NAN protocol handling lives in `example_wifi_aware.c`; `udp_client.c` only
-does the UDP socket work.
+`ESP-Demo` / `_esp-demo._udp` service advertised by `udp_server`, resolves the peer's IPv6
+link-local address + port, then periodically sends a UDP message and reads the echoed reply.
+A plain `idf.py build` is **open NAN**; PIN-code bootstrap + pairing is the
+`sdkconfig.ci.pairing` / HIL config, not the default. All NAN protocol handling lives in
+`example_wifi_aware.c`; `udp_client.c` only does the UDP socket work.
 
-The subscriber is the *initiator*: it drives bootstrap, pairing and the datapath request. The matched
-peer is carried through the entire lifecycle as one opaque `wa_peer_handle_t` — discovery callback →
-bootstrap → pairing (or PASN verify) → `wifi_aware_connect()` — and no names are used to address it.
+The subscriber is the *initiator*: it drives the datapath request, and bootstrap / pairing
+when that security mode is on. The matched peer is carried through the entire lifecycle as
+one opaque `wa_peer_handle_t` — discovery callback → (optional pairing or PASN verify) →
+`wifi_aware_connect()` — and no names are used to address it.
 
 See [`../README.md`](../README.md) for how this example pairs with `udp_server`, and the
 [`wifi_aware` README](../../README.md) for the component API.

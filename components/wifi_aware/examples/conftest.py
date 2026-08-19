@@ -18,9 +18,9 @@ import os
 
 import pytest
 
-# udev symlinks on wifidev-minipc-2 (CP2102N, bound by USB serial).
+# udev symlinks on the two-DUT ESP32 bench (bound by USB serial).
 # dut[0] -> udp_server, dut[1] -> udp_client
-DEFAULT_PORTS = '/dev/esp-s2-dut0|/dev/esp-s2-dut1'
+DEFAULT_PORTS = '/dev/esp-dut0|/dev/esp-dut1'
 
 
 def pytest_configure(config: pytest.Config) -> None:

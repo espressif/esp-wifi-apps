@@ -14,8 +14,8 @@ Parametrized over the three idf-build-apps configs (build_<target>_<config>):
 
 Expect strings follow the flashed sdkconfig, not the config name: on IDF
 versions without NAN pairing/security the ci overlays are ignored and the
-open-path logs still apply. Marked for ESP32-S2 and ESP32-C5; pass matching
-``--target``. Do not pass ``--build-dir`` — each case supplies its own.
+open-path logs still apply. Marked for ESP32; pass matching ``--target``.
+Do not pass ``--build-dir`` — each case supplies its own.
 """
 import os
 from typing import Tuple
@@ -34,7 +34,7 @@ SECURITY_CONFIGS = ('pairing', 'password', 'default')
 def _kconfig_y(sdk: dict, name: str) -> bool:
     """True if the option is set in pytest-embedded's sdkconfig.json dict.
 
-    IDF writes keys without the ``CONFIG_`` prefix (``WIFI_AWARE_PAIRING``),
+    IDF writes keys without the ``CONFIG_`` prefix (``EXAMPLE_WA_PAIRING``),
     which pytest-embedded 2.x also uses internally. Accept both spellings so
     a stale 1.x env and a 2.x env take the same branch.
     """
@@ -48,7 +48,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     if 'config_name' not in metafunc.fixturenames:
         return
 
-    target = metafunc.config.getoption('target', default=None) or 'esp32s2'
+    target = metafunc.config.getoption('target', default=None) or 'esp32'
 
     argvalues = []
     for config_name in SECURITY_CONFIGS:
@@ -63,13 +63,12 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     )
 
 
-@pytest.mark.esp32s2
-@pytest.mark.esp32c5
+@pytest.mark.esp32
 @pytest.mark.wifi_two_dut
 def test_udp_wifi_aware(dut: Tuple[IdfDut, IdfDut], config_name: str) -> None:
     server = dut[0]
     client = dut[1]
-    pairing = _kconfig_y(client.app.sdkconfig, 'CONFIG_WIFI_AWARE_PAIRING')
+    pairing = _kconfig_y(client.app.sdkconfig, 'CONFIG_EXAMPLE_WA_PAIRING')
     assert config_name in SECURITY_CONFIGS
 
     # 1. Server comes up and starts advertising the NAN service.
