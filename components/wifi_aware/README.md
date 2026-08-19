@@ -1,205 +1,280 @@
-# Wi-Fi Aware (`wifi_aware`)
+# wifi_aware
 
-Wi-Fi Aware (NAN - Neighbor Awareness Networking) based network service discovery component for ESP-IDF.
-It enables zero-configuration service discovery and data exchange between ESP devices **without an access
-point or internet connection**, using IPv6 link-local addresses over a secured NAN datapath.
+Wi-Fi Aware (NAN — Neighbor Awareness Networking) service discovery, pairing
+and datapath component for ESP-IDF. Discover nearby services, pair securely,
+and exchange data over an IPv6 link — without an access point or internet
+connection.
 
-Service discovery follows DNS-SD compatible patterns, so ESP devices can also interoperate with other
-Wi-Fi Aware devices on the same network.
+## Identity model
+
+Everything is keyed by two opaque handles:
+
+- `wa_peer_handle_t` — one discovered/pairing/connected peer. A handle is
+  valid from the moment the peer is reported (discovery callback, or
+  `WA_EVENT_BOOTSTRAP_INDICATION` for an inbound request) until
+  `WA_EVENT_PEER_LOST` for that handle, which announces every invalidation
+  (session stop, eviction under peer-pool pressure) except
+  `wifi_aware_deinit()`, which invalidates everything silently. The same
+  handle is used across the whole lifecycle: discovery → pairing →
+  connection → teardown. Handles are never persisted; after the peer rotates
+  its randomized MAC or either side restarts, rediscovery yields a new handle.
+- `wa_session_handle_t` — one advertise (publish) or discover (subscribe)
+  instance, returned by `wifi_aware_advertise()` / `wifi_aware_discover()`
+  and used to stop it. `WA_EVENT_SESSION_STOPPED` fires on explicit stop.
+  `ttl_sec` is meant to bound the on-air publish/subscribe activity but is
+  not yet implemented (the driver ignores the TTL in synchronized
+  discovery); today every session runs until explicitly stopped.
+
+One service name can be registered only once per device: advertising *and*
+discovering the same `service_type`/`proto` simultaneously is rejected by the
+NAN stack.
+
+## Service names and matching
+
+Three different "names" exist, at three layers. Knowing which layer does
+what avoids most confusion about discovery:
+
+1. **`service_type` + `proto` (API input)** — what the application configures:
+   a bare label like `"ESP-Demo"` plus `WA_PROTO_UDP`/`WA_PROTO_TCP`.
+2. **DNS-SD service name (composed string)** — the component joins them as
+   `_<service_type>._<proto>`, e.g. `"_ESP-Demo._udp"` (RFC 6763 form). This
+   string is what gets handed to the Wi-Fi driver.
+3. **NAN Service ID (what the radio matches on)** — the driver computes the
+   first 6 bytes of SHA-256 over the *lowercased* service name (Wi-Fi Aware
+   spec v4.0 §5.1.5) and puts that ID in the Service Descriptor Attribute of
+   every publish/subscribe frame. Discovery matching is a byte-equality check
+   on this 6-byte ID — nothing else. Case-insensitivity comes from the
+   lowercasing (`"_ESP-Demo._udp"` and `"_esp-demo._udp"` hash identically);
+   the protocol participates in matching only because `._udp`/`._tcp` is part
+   of the hashed string.
+
+Everything textual that appears in the service-specific info (SSI) — the
+GSP Service Name sub-attribute, the instance name, TXT records — is data
+*about* an already-matched service, for applications and humans. None of it
+is consulted for matching.
+
+DNS-SD subtypes (RFC 6763 §7.1) are not supported: the RFC requires a
+subtyped instance to remain visible to plain base-type browsers as well,
+and hash-equality matching cannot express that (one publish produces one
+Service ID). Rather than offer the field without its RFC semantics, the
+API has no subtype parameter.
+
+Peer records are kept per (session, device): if one peer device matches
+several concurrently running discover sessions, each session gets its own
+handle addressing that service instance on the peer — connecting through one
+handle never targets the other session's service. NAN pairing remains
+device-level (one cached credential serves all of a device's handles).
+
+Durable identity exists only for peers that support NPK/NIK caching. If the
+same device is reported again later, it gets a new handle — but after pairing
+once, such a peer is re-identified via the NAN Identity Resolution Attribute
+(NIRA) and delivered with `already_paired`
+set — reconnect with `wifi_aware_pairing_verify()` + `wifi_aware_connect()`,
+no names involved. Names (`instance_name`, `pairingName`) are read-only
+attributes in `wa_peer_info_t`, never lookup keys.
+
+## Lifecycle
+
+```
+subscriber (initiator)                      publisher (responder)
+----------------------                      ---------------------
+wifi_aware_init()                           wifi_aware_init()
+wifi_aware_discover(cfg, &session)          wifi_aware_advertise(cfg, &session)
+  -> discovery callback(peer, info)
+     first time:                              WA_EVENT_BOOTSTRAP_INDICATION(peer)
+       pairing_bootstrap_request(peer)          pairing_bootstrap_response(peer, true)
+       WA_EVENT_BOOTSTRAP_COMPLETED(peer)       pairing_set_credentials(peer, &cred)
+       pairing_start(peer, &cred)
+     already_paired:
+       pairing_verify(peer)
+     WA_EVENT_PAIRING_CONFIRMED(peer)         WA_EVENT_PAIRING_CONFIRMED(peer)
+wifi_aware_connect(peer, 0, &endpoint)        WA_EVENT_DATAPATH_CONNECTED(peer, endpoint)
+  ... UDP/TCP via endpoint ...                ... serve on advertised port ...
+wifi_aware_disconnect(peer)                   WA_EVENT_DATAPATH_DISCONNECTED(peer)
+wifi_aware_discover_stop(session)           wifi_aware_advertise_stop(session)
+wifi_aware_deinit()                         wifi_aware_deinit()
+```
+
+All events arrive on the default event loop under the `WA_EVENT` base with
+fixed-size payloads that lead with the relevant handle.
+
+**Do not call blocking APIs from event context.** WA_EVENT handlers and the
+discovery callback run on event-loop tasks that this component itself depends
+on; calling `wifi_aware_connect()` there blocks the NDP confirm from being
+dispatched and the connect always times out. Copy the handle, signal your own
+task (semaphore/queue), and connect from there — both examples show the
+pattern.
+
+## Pairing window
+
+Whether an advertise session accepts new pairing follows its publish config:
+
+- **Pairable** (advertised with `WA_SEC_PIN_PAIRING` or
+  `WA_SEC_BOTH_PWD_PIN_PAIRING` — plug-and-pair for headless devices): the
+  device info from `wa_publish_cfg_t.pairing_info` (`vendor_name`,
+  `model_name`, `pairing_name`) is carried in the service-specific info
+  (SSI), the Pairing Setup bit of the Device Capability Extension Attribute
+  (DCEA) is set, and new peers may send bootstrap requests.
+- **Non-pairable**: no pairing TXT info on the air (in Android compatibility mode the
+  instance name is still advertised so peer apps can list services),
+  Pairing Setup = 0,
+  and the component rejects incoming bootstrap requests itself and raises no
+  `WA_EVENT_BOOTSTRAP_INDICATION`, so an application that did not opt into
+  pairing never sees one. Previously paired peers still
+  reconnect via NIRA recognition + `wifi_aware_pairing_verify()`, since
+  NPK/NIK caching stays advertised.
+
+Toggling the window at runtime on a live session (Apple's temporary pairing
+mode) is planned future work; today the window state is fixed for the
+session's lifetime.
+
+## Examples
+
+- [udp_server](examples/udp_server/) — advertises a UDP echo
+  service, responds to pairing, serves clients
+- [udp_client](examples/udp_client/) — discovers, pairs
+  (or verifies), connects and exchanges UDP datagrams
+
+## Features
+
+- **Zero-configuration networking**: no AP, no router, no internet
+- **Opaque peer handles**: one identifier across discovery, pairing,
+  connection and teardown; calls on a stale handle return
+  `ESP_ERR_NOT_FOUND` instead of acting on a different peer
+- **NAN pairing**: PIN-code bootstrap, PASN pairing, NPK/NIK caching with
+  NVS persistence and PASN verification for instant re-authentication
+- **DNS-SD compatible**: service type / instance / TXT / SRV semantics over
+  the NAN Generic Service Protocol
+- **IPv6 link-local datapath**: resolved endpoint (address, port, netif)
+  returned from `wifi_aware_connect()`
+- **Peer-platform compatibility modes**: Android and iOS peers, selected
+  component-wide via the `CONFIG_WIFI_AWARE_COMPATIBILITY_MODE` Kconfig choice
+  (menuconfig → Wi-Fi Aware Configuration). NAN pairing support follows the
+  esp-idf `CONFIG_ESP_WIFI_NAN_PAIRING` option; whether a session uses
+  pairing is the application's per-session choice via its security config
+  (the examples expose it as `CONFIG_EXAMPLE_WA_PAIRING`, defaulting to the
+  passphrase flow in Android mode — most Android peers do not support
+  pairing — but it can be enabled for peers that do)
 
 ## Supported Targets
 
-| SoC | NAN support |
-| --- | :---: |
-| ESP32 | ✅ |
-| ESP32-S2 | ✅ |
-| ESP32-C5 | ✅ |
-| ESP32-C61 | ✅ |
-| ESP32-S31 | ✅ |
-| ESP32-C3 / S3 / C6 / C2 | ❌ |
+ESP32, ESP32-S2, ESP32-C5, ESP32-C61 (requires SoC with Wi-Fi NAN support).
 
-## Security Features
+## Supported ESP-IDF versions
 
-Initial Wi-Fi Aware specifications did not provide a way to secure the datapath. Applications were responsible to implement their
-own security mechanisms. Later, Specifications v3.0 introduced Passphrase based security - which matches WPA2-PSK level security - and
-the most recent Specifications v4.0 added support for Pairing - which matches WPA3-PSK level security. Pairing also introduced
-Out-of-bound methods to share the credentials, of which only specific methods are supported.
+The component needs the driver's NAN extended-SSI support, which was
+backported to the maintained v5.x release branches. The build detects it and
+fails with a clear error on releases that predate it.
 
-Wi-Fi Aware Secure Datapath is only available in specified ESP-IDF versions -
+| ESP-IDF release | Supported from | What works |
+| --- | --- | --- |
+| v6.1 and later | every release | Everything: discovery, secured NDP (passphrase), NAN pairing, iOS and Android compatibility |
+| v6.0 | every release | Discovery + open datapaths |
+| v5.5 | every release | Discovery + open datapaths |
+| v5.4 | v5.4.2 | Discovery + open datapaths |
+| v5.3 | v5.3.4 | Discovery + open datapaths |
+| v5.2 and older | not supported | — |
 
-| ESP-IDF Version | Security Modes Available |
-| --- | :---: |
-| v6.1 | Open / Passphrase / PIN Code Pairing |
-| v6.0 | Open |
-| v5.5 | Open |
-| v5.4 | Open |
-| v5.3 | Open |
-| v5.2 | Open |
+"Discovery + open datapaths" is the full flow minus security: DNS-SD
+service matching, the record exchange (including the peer's port) and the
+resolved IPv6 endpoint all work; the datapath is simply unencrypted.
+Secured NDP (`CONFIG_ESP_WIFI_NAN_SECURITY`), NAN pairing
+(`CONFIG_ESP_WIFI_NAN_PAIRING`), NDPE and protected NAN group frames all
+arrived in v6.1.
 
-## Mobile Platform Support
-
-Wi-Fi Aware support in mobile platforms has changed drastically over the years. Android 8.0 introduced the initial support under the `android.net.wifi.aware` class. Later Android versions have added features incrementally, but vendor support for newer security features like Pairing is very limited. Android APIs directly map to the specifications and require applications to implement their own naming and messaging conventions.
-
-Apple announced Wi-Fi Aware support in WWDC 2025 and introduced it in iOS 26. Apple internally implements a DNS-SD-style mechanism
-and [RFC 6763](https://www.rfc-editor.org/rfc/rfc6763) compliant naming conventions. Only way to connect using Wi-Fi Aware is using a
-PIN-code based pairing method.
-
-| Platform | Devices | Supported security mode | Notes |
-| --- | --- | --- | --- |
-| Android | Pixel series, Samsung Galaxy S series | Open or Passphrase (WPA2-level) | Use `WA_SEC_OPEN` or `WA_SEC_PWD` (`wa_dp_security_cfg_t`). |
-| iOS / iPadOS | iPhone 12+, iPad 10+ (iOS 26+) | PIN-code Pairing only (WPA3-level) | Use `WA_SEC_PIN_PAIRING` with `WA_BOOTSTRAP_PINCODE`. |
-
-### Platform API references
-
-- Apple —
-    - Overview & API reference: <https://developer.apple.com/documentation/wifiaware>
-- Android —
-    - Overview: <https://source.android.com/docs/core/connect/wifi-aware>
-    - API reference: <https://developer.android.com/develop/connectivity/wifi/wifi-aware>
-
-## Architecture Overview
-
-For ease of use and compatibility with Mobile platforms, Espressif's Wi-Fi Aware component implements [RFC 6763](https://www.rfc-editor.org/rfc/rfc6763)
-style discovery mechanism and service naming conventions.
-A DNS-SD service instance name has the form:
-
-```
-<Instance>._<Service>._<Protocol>.<Domain>
-```
-
-- **Instance** (`<Instance>`): a user-friendly, human-readable label, up to 63 bytes, unique within the
-  service type. Spaces and punctuation are allowed (e.g. `"Office Printer"`).
-- **Service** (`<Service>`): the registered service name from the
-  [IANA Service Name registry](https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml),
-  without the leading underscore (e.g. `ipp`, `printer`, `http`). The stack prepends the underscore.
-- **Protocol** (`_tcp` or `_udp`): the transport, selected via `wa_proto_t` (`WA_PROTO_TCP` / `WA_PROTO_UDP`).
-- **Domain**: typically `local.` for link-local discovery.
-
-For example, an IPP printer advertised on the local network is:
-
-```
-Office Printer._ipp._tcp.local.
-```
-
-In this component you configure Advertiser with **instance** (`instance_name`), the **service** (`service_type`, no
-leading underscore), and the **protocol** (`proto`). The Discoverer that is configured to seek the **service** and
-the **protocol** (`proto`) will find the Advertiser and establish a connection if their security requirements match.
-Using IANA registered **service** is recommended to stay interoperable with third-party clients.
-
-## Protocol Flow
-
-The diagram below shows the API-level interaction between a server and a client using the
-`wifi_aware` API. The server advertises a service; the client discovers it, optionally runs
-PIN-code bootstrap + pairing, then brings up the NAN datapath and resolves the peer's IPv6 endpoint.
-Security is optional — pass `NULL` for an open datapath, or a `wa_dp_security_cfg_t` for passphrase or
-PIN-pairing mode.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant P as Server
-    participant S as Client
-
-    P->>P: esp_wifi_init
-    P->>P: wifi_aware_init
-    P->>P: wifi_aware_service_advertise
-
-    S->>S: esp_wifi_init
-    S->>S: wifi_aware_init
-    S->>P: wifi_aware_service_discover
-    P-->>S: discovery callback: wa_matched_peer_t
-
-    alt Pairing for mode WA_SEC_PIN_PAIRING (Optional)
-        S->>P: wifi_aware_bootstrap_request(method = PIN Code)
-        P->>S: wifi_aware_bootstrap_response(method = PIN Code)
-        S->>P: wifi_aware_pairing_start(PIN obtained OOB)
-    end
-
-    S->>P: wifi_aware_request_connection(device_name, &addr, &port)
-
-    alt Secured datapath for modes WA_SEC_PWD & WA_SEC_PIN_PAIRING (Optional)
-        S->>P: Secured handshake
-        P-->>S: Secured handshake
-    end
-
-    P-->>S: IPv6 link-local address + port
-    Note over S,P: NAN datapath established
-```
+Peer platforms before v6.1: iOS is not reachable at all (iPhones connect
+exclusively via NAN pairing), and selecting the iOS compatibility mode
+fails the build. The Android compatibility mode can be selected: the
+component-level behaviors (unsolicited publish, identity in the SSI,
+pairing defaulted off) apply on any supported release, while the
+driver-level compatibility tweaks exist only from v6.1 — so Android peers
+over an open datapath are possible but best-effort there.
 
 ## How to Use
 
-### As an ESP-IDF Component
+Wi-Fi is owned by the application: call `esp_wifi_init()` before
+`wifi_aware_init()`.
 
-Add the component dependency to your project's `main/idf_component.yml`:
-
-```yaml
-dependencies:
-  espressif/wifi_aware:
-    version: "^0.0.1"
-```
-
-Or clone this repository and add the `components` directory to your `EXTRA_COMPONENT_DIRS`.
-
-## API Usage
-
-### Server (Advertising) — e.g. an IPP printer
+### Publisher
 
 ```c
 #include "wifi_aware.h"
 
-// Initialize Wi-Fi Aware
-wa_init_config_t config = { .trigger = WA_TRIGGER_NONE, .hostname = "ESP-HOST-123" };
-wifi_aware_init(&config);
-
-// Advertise this device as an IPP printer (RFC 6763: "_ipp._tcp").
-// service_type uses the IANA-registered name without the leading underscore;
-// the stack prepends it.
-wa_service_cfg_t svc = {
-    .instance_name   = "Office Printer",   // up to 63 chars, unique per service type
-    .service_type    = "ipp",              // IANA service name -> "_ipp._tcp"
-    .service_subtype = NULL,               // optional DNS-SD subtype; NULL if unused
-    .proto           = WA_PROTO_TCP,
+const wa_init_config_t init_cfg = {
+    .use_nvs_for_caching = true,
 };
-wifi_aware_service_advertise(&svc, 631, NULL, 0);  // IPP port 631, no security, no timeout
+wifi_aware_init(&init_cfg);
+
+const wa_dp_security_cfg_t security = {
+    .mode = WA_SEC_PIN_PAIRING,
+    .pairing = { .caching_enabled = true },
+};
+const wa_publish_cfg_t pub_cfg = {
+    .instance_name = "My Service",     /* advertised in the SSI only in Android compatibility mode
+                                          (peer apps list services by name there); Default and
+                                          iOS modes keep it local per the Apple guideline */
+    .service_type  = "myservice",
+    .proto         = WA_PROTO_UDP,
+    .port          = 3333,             /* port the service listens on; the subscriber receives
+                                          it as wa_endpoint_t.port when the datapath comes up */
+    .security      = &security,
+};
+wa_session_handle_t session;
+wifi_aware_advertise(&pub_cfg, &session);
+
+/* WA_EVENT_BOOTSTRAP_INDICATION -> wifi_aware_pairing_bootstrap_response(peer, true)
+ *                                + wifi_aware_pairing_set_credentials(peer, &cred);
+ * WA_EVENT_DATAPATH_CONNECTED   -> client is connected. */
 ```
 
-### Client (Discovery)
+### Subscriber
 
 ```c
-#include "esp_wifi.h"
 #include "wifi_aware.h"
 
-void discovery_callback(wa_matched_peer_t *records) {
-    // Handle discovered services
+static void on_match(wa_session_handle_t session, wa_peer_handle_t peer,
+                     const wa_peer_info_t *info, void *user_ctx)
+{
+    /* copy the handle; defer blocking work to your own task */
 }
 
-// Wi-Fi is owned by the application: initialize it before wifi_aware_init()
-wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
-esp_wifi_init(&wifi_cfg);
-
-// Initialize Wi-Fi Aware
-wa_init_config_t config = { .trigger = WA_TRIGGER_NONE};
-wifi_aware_init(&config);
-
-// Discover IPP printers on the local network
-wa_service_info_t desc = { .service_type = "ipp", .proto = WA_PROTO_TCP };
-wa_match_cfg_t match = {
-    .timeout            = 10,   // seconds
-    .callback           = discovery_callback,
-    .stop_on_first_match = true,
+const wa_dp_security_cfg_t security = {   /* must match the publisher's mode */
+    .mode = WA_SEC_PIN_PAIRING,
+    .pairing = { .caching_enabled = true },
 };
-wifi_aware_service_discover(&desc, NULL, &match);
+const wa_subscribe_cfg_t sub_cfg = {
+    .service_type = "myservice",
+    .proto        = WA_PROTO_UDP,
+    .ttl_sec      = 10,
+    .stop_on_first_match = true,
+    .security     = &security,
+    .callback     = on_match,
+};
+wa_session_handle_t session;
+wifi_aware_discover(&sub_cfg, &session);
 
-// Resolve a discovered printer and connect to its IPP endpoint
-ip6_addr_t addr;
-uint16_t   port;
-wifi_aware_request_connection("Office Printer", &addr, &port);
+/* First encounter: bootstrap + pairing_start; already_paired: pairing_verify.
+ * WA_EVENT_PAIRING_CONFIRMED arrives on the event loop — do NOT connect from
+ * the handler; hand the peer handle to a worker task: */
+static void worker_task(void *arg)
+{
+    wa_peer_handle_t peer = (wa_peer_handle_t)(uintptr_t)arg; /* from the event */
+    wa_endpoint_t ep;
+    if (wifi_aware_connect(peer, 0, &ep) == ESP_OK) {
+        /* sendto(ep.addr, ep.port) with sin6_scope_id = ep.netif_index */
+    }
+}
 ```
+
+`wifi_aware_connect_async()` is the non-blocking alternative: completion is
+signalled by `WA_EVENT_DATAPATH_CONNECTED`, rejection by
+`WA_EVENT_DATAPATH_DISCONNECTED`. Peer attributes (names, `already_paired`,
+DCEA capability bits) are available any time via
+`wifi_aware_peer_get_info(peer, &info)`.
 
 ## Requirements
 
-- ESP-IDF `>=5.2`
-- Wi-Fi NAN enabled (`CONFIG_ESP_WIFI_NAN_ENABLE=y`, `CONFIG_ESP_WIFI_NAN_SYNC_ENABLE=y`)
-- NAN security/pairing enabled for secured datapath (`CONFIG_ESP_WIFI_NAN_SECURITY=y`,
-  `CONFIG_ESP_WIFI_NAN_PAIRING=y`)
+- A supported ESP-IDF release (table above)
+- Wi-Fi NAN enabled: `CONFIG_ESP_WIFI_NAN_SYNC_ENABLE=y` on v6.x
+  (`CONFIG_ESP_WIFI_NAN_ENABLE=y` on v5.x)
 - IPv6 enabled (`CONFIG_LWIP_IPV6=y`)

@@ -1,4 +1,4 @@
-set(srcs "src/wa_sd.c" "src/wa_init.c")
+set(srcs "src/wa_sd.c" "src/wa_init.c" "src/wa_peer.c")
 
 # Pairing support lives entirely in wa_pairing.c; only build it when enabled.
 if(CONFIG_ESP_WIFI_NAN_PAIRING)

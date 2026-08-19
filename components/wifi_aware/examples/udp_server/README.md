@@ -23,20 +23,19 @@ sequenceDiagram
 
     App->>App: nvs_flash_init / esp_netif_init / event_loop
     App->>App: register IP_EVENT_GOT_IP6 handler
-    App->>App: build hostname from base MAC
     App->>App: esp_wifi_init()
     App->>WA: example_wifi_aware_start(erase=false)
-    WA->>WA: wifi_aware_init(trigger=WA_TRIGGER_NONE, hostname)
+    WA->>WA: wifi_aware_init(trigger=WA_TRIGGER_NONE)
     WA->>WA: register WA_EVENT_BOOTSTRAP_INDICATION
-    WA->>WA: wifi_aware_service_advertise(svc, port, security, 0)
+    WA->>WA: wifi_aware_advertise(cfg, &session)
     Note over WA,Peer: Service advertised over NAN
 
     alt PIN-pairing security enabled
         Peer-->>WA: bootstrap request from subscriber
-        WA->>WA: WA_EVENT_BOOTSTRAP_INDICATION
+        WA->>WA: WA_EVENT_BOOTSTRAP_INDICATION(peer)
         WA->>WA: init_pairing_pin() — log 6-digit PIN
-        WA->>WA: wifi_aware_bootstrap_response(NULL, accept=true)
-        WA->>WA: wifi_aware_set_credentials(pin)
+        WA->>WA: wifi_aware_pairing_bootstrap_response(peer, true)
+        WA->>WA: wifi_aware_pairing_set_credentials(peer, pin)
         WA-->>Peer: NAN pairing confirm
     end
 

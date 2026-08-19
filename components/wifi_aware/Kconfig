@@ -1,5 +1,55 @@
 menu "Wi-Fi Aware Configuration"
 
+    choice WIFI_AWARE_COMPATIBILITY_MODE
+        prompt "Peer platform compatibility"
+        default WIFI_AWARE_COMPATIBILITY_DEFAULT
+        help
+            Target peer OS for Wi-Fi Aware interop, applied component-wide at
+            wifi_aware_init(). Android peers use a different service-discovery
+            encoding and most do not support NAN pairing, so applications
+            targeting Android typically secure datapaths with a passphrase
+            instead (the examples default to that flow in this mode). NAN
+            pairing support itself follows the esp-idf option
+            ESP_WIFI_NAN_PAIRING; disable that to remove the pairing code
+            from a build that does not use it.
+
+            iPhones connect exclusively via NAN pairing, so the iOS choice
+            is shown only when driver pairing support is available
+            (ESP_WIFI_NAN_PAIRING, ESP-IDF >= 6.1). Android can be selected
+            on any supported release: the component-level behaviors always
+            apply, the driver-level compatibility tweaks only from v6.1.
+
+        config WIFI_AWARE_COMPATIBILITY_DEFAULT
+            bool "Default (ESP peers)"
+
+        config WIFI_AWARE_COMPATIBILITY_IOS
+            bool "iOS"
+            depends on ESP_WIFI_NAN_PAIRING
+
+        config WIFI_AWARE_COMPATIBILITY_ANDROID
+            bool "Android"
+    endchoice
+
+    config WIFI_AWARE_MAX_PEER_RECORDS
+        int "Maximum concurrent peer records"
+        range 1 32
+        default 8
+        help
+            Size of the fixed peer-record pool behind wa_peer_handle_t: how
+            many peers the component can track concurrently, from discovery
+            (service match, inbound bootstrap or NDP) until the session stops
+            or the peer is evicted. When the pool is full, the oldest idle
+            peer (no datapath, no pairing in flight) is evicted with
+            WA_EVENT_PEER_LOST. Raise this if peers discovered early must
+            stay valid while many others come and go — NAN peers rotate
+            their MAC, so one physical device can occupy several slots over
+            time.
+
+            This bounds discovery tracking only. Simultaneous datapaths are
+            limited by the Wi-Fi driver (ESP_WIFI_NAN_DATAPATH_MAX_PEERS),
+            and pairing credentials are stored driver-side (RAM/NVS cache) —
+            a paired peer that is not currently discovered occupies no slot.
+
     config WIFI_AWARE_STATIC_ND6
         bool
         default y

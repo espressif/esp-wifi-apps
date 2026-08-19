@@ -15,12 +15,23 @@
 static const char *TAG = "wifi_aware";
 
 /* Init config and NAN netif (shared with wa_sd.c via wa_sd_i.h) */
-const char *s_config_hostname = NULL;
 esp_netif_t *s_nan_netif = NULL;
 
-#if WA_PAIRING_SUPPORTED
-wa_pending_pairing_t s_pending_pairing;
+/* Whether wifi_aware_init() created s_nan_netif (vs. adopting one the
+ * application made): only a netif we created is ours to destroy. */
+static bool s_created_netif = false;
+
+/* Mirror of the version gate in wifi_aware_init(): builds on IDF < 6.0 start
+ * NAN with esp_wifi_nan_start() and must stop it with esp_wifi_nan_stop();
+ * newer builds pair esp_wifi_nan_sync_start() with esp_wifi_nan_sync_stop(). */
+static esp_err_t wa_nan_stop(void)
+{
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
+    return esp_wifi_nan_stop();
+#else
+    return esp_wifi_nan_sync_stop();
 #endif
+}
 
 esp_err_t wifi_aware_init(const wa_init_config_t *config)
 {
@@ -30,13 +41,10 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #endif
 
     if (config != NULL) {
-        s_config_hostname = config->hostname;
         trigger = config->trigger;
 #if WA_PAIRING_SUPPORTED
         erase_old_creds = config->erase_old_creds;
 #endif
-    } else {
-        s_config_hostname = NULL;
     }
 
     /* Sanity check the trigger value (only WA_TRIGGER_NONE is supported today) */
@@ -54,7 +62,20 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 
     ESP_LOGI(TAG, "Initializing Wi-Fi Aware service");
 
+    /* Compatibility mode comes from the Kconfig choice WIFI_AWARE_COMPATIBILITY_MODE.
+     * Resolved here, applied after NAN start below. */
+#if WA_COMPATIBILITY_MODE_SUPPORTED
+#if defined(CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID)
+    const nan_compatibility_mode_t nan_mode = NAN_COMPATIBILITY_MODE_ANDROID;
+#elif defined(CONFIG_WIFI_AWARE_COMPATIBILITY_IOS)
+    const nan_compatibility_mode_t nan_mode = NAN_COMPATIBILITY_MODE_IOS;
+#else
+    const nan_compatibility_mode_t nan_mode = NAN_COMPATIBILITY_MODE_DEFAULT;
+#endif
+#endif
+
     /* Reuse an existing NAN netif if the application already created one */
+    s_created_netif = false;
     s_nan_netif = esp_netif_get_handle_from_ifkey(WA_NETIF_KEY);
     if (s_nan_netif == NULL) {
         s_nan_netif = esp_netif_create_default_wifi_nan();
@@ -62,8 +83,8 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             ESP_LOGE(TAG, "Failed to create default WiFi NAN netif");
             return ESP_FAIL;
         }
+        s_created_netif = true;
     }
-
     /* With no external trigger, bring up NAN directly here */
     if (trigger == WA_TRIGGER_NONE) {
         esp_err_t ret;
@@ -78,7 +99,13 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
             nan_cfg.reset_current_nvs_creds = erase_old_creds;
 #endif
 #if WA_GROUP_MGMT_PROT_SUPPORTED && WA_SECURE_NDP_SUPPORTED
-            nan_cfg.group_mgmt_prot = true;   /* device-global IGTKSA/BIGTKSA (Beacon + multicast-SDF BIP) */
+            /* group_mgmt_prot protects Beacons and multicast SDFs with BIP. It
+             * is a device-wide driver setting, not per-service: enabling it
+             * also makes every published service require a group cipher
+             * (GTKSA). Android peers support no group ciphers and could not
+             * connect to such a service, so leave it off in Android compatibility
+             * mode. */
+            nan_cfg.group_mgmt_prot = !WA_ANDROID_COMPATIBILITY;
 #endif
             ret = esp_wifi_nan_sync_start(&nan_cfg);
         }
@@ -93,9 +120,35 @@ esp_err_t wifi_aware_init(const wa_init_config_t *config)
 #endif
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to start NAN: %s", esp_err_to_name(ret));
+            if (s_created_netif) {
+                esp_netif_destroy(s_nan_netif);
+            }
+            s_nan_netif = NULL;
             return ret;
         }
     }
+
+
+#if WA_COMPATIBILITY_MODE_SUPPORTED
+    /* This must happen after NAN start: starting NAN resets the driver's
+     * parameter block, which would erase a mode set any earlier. And it must
+     * happen before the first publish/subscribe, so every frame goes out
+     * with the compatibility mode already applied. */
+    esp_err_t mode_ret = esp_nan_set_compatibility_mode_internal(nan_mode);
+    if (mode_ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set compatibility mode %d: %s", nan_mode, esp_err_to_name(mode_ret));
+        /* Roll back: NAN is on the air but no handlers are registered — a
+         * failed init must not leave the radio running or the netif behind. */
+        wa_nan_stop();
+        if (s_created_netif) {
+            esp_netif_destroy(s_nan_netif);
+        }
+        s_nan_netif = NULL;
+        return mode_ret;
+    }
+    ESP_LOGI(TAG, "Compatibility mode set: %d", nan_mode);
+#endif
+
 
     /* Register event handlers (implemented in wa_sd.c) */
     wa_sd_register_nan_handlers();
@@ -113,6 +166,11 @@ esp_err_t wifi_aware_deinit(void)
 {
     ESP_LOGI(TAG, "Deinitializing Wi-Fi Aware service");
 
+    /* Serialise against the session APIs: without this, the cleanup below
+     * could wipe session state while another task is inside a service call
+     * (e.g. a button task tearing down during a main-task connect). */
+    wa_sd_api_lock();
+
 #if WA_PAIRING_SUPPORTED
     wa_pairing_unregister_nan_callbacks();
 #endif
@@ -122,25 +180,29 @@ esp_err_t wifi_aware_deinit(void)
     wa_sd_cleanup_resources();
 
     /* Stop NAN according to mode used at init */
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
-    esp_err_t ret = esp_wifi_nan_stop();
-#else
-    esp_err_t ret = esp_wifi_nan_sync_stop();
+    esp_err_t ret = wa_nan_stop();
 #if 0 /* USD stop path — disabled for now */
 #ifdef CONFIG_ESP_WIFI_NAN_USD_ENABLE
     ret = esp_wifi_nan_usd_stop();
 #endif
 #endif /* USD disabled */
-#endif
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to stop NAN: %s", esp_err_to_name(ret));
     }
 
-    /* Destroy NAN netif */
+    /* Destroy the NAN netif — but only if this component created it; one the
+     * application made (and may still hold) is left in place. */
     if (s_nan_netif != NULL) {
-        esp_netif_destroy(s_nan_netif);
+        if (s_created_netif) {
+            esp_netif_destroy(s_nan_netif);
+        } else {
+            ESP_LOGD(TAG, "Leaving application-created NAN netif in place");
+        }
         s_nan_netif = NULL;
     }
+    s_created_netif = false;
+
+    wa_sd_api_unlock();
 
     ESP_LOGI(TAG, "Wi-Fi Aware service deinitialized successfully");
 

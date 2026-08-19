@@ -13,10 +13,22 @@ menu "Example Configuration"
             Wi-Fi Aware service type advertised by this server. The client must
             discover the same service type.
 
+    config EXAMPLE_WA_PAIRING
+        bool "Use NAN pairing for the datapath"
+        depends on ESP_WIFI_NAN_PAIRING
+        default n if WIFI_AWARE_COMPATIBILITY_ANDROID
+        default y
+        help
+            Secure the datapath with PIN-code NAN pairing. When disabled,
+            the example uses the NAN passphrase instead — the flow most
+            Android peers support (iOS peers require pairing). Defaults off
+            in Android compatibility mode, but can be enabled for Android
+            peers that do support pairing (e.g. Galaxy S25).
+
     config EXAMPLE_PAIRING_NAME
         string "Pairing name"
         default "My ESP"
-        depends on ESP_WIFI_NAN_PAIRING
+        depends on EXAMPLE_WA_PAIRING
         help
             Pairing alias advertised to peers (max 15 characters).
 
@@ -36,7 +48,7 @@ menu "Example Configuration"
 
     choice EXAMPLE_NAN_PAIRING_PIN_MODE
         prompt "NAN pairing PIN mode"
-        depends on ESP_WIFI_NAN_PAIRING
+        depends on EXAMPLE_WA_PAIRING
         default EXAMPLE_NAN_PAIRING_PIN_STATIC
         help
             Static uses a fixed PIN from menuconfig. Dynamic generates a random
@@ -53,13 +65,13 @@ menu "Example Configuration"
         int "Static pairing PIN (6 digits)"
         range 0 999999
         default 0
-        depends on ESP_WIFI_NAN_PAIRING && EXAMPLE_NAN_PAIRING_PIN_STATIC
+        depends on EXAMPLE_WA_PAIRING && EXAMPLE_NAN_PAIRING_PIN_STATIC
         help
             6-digit PIN used for NAN pairing when static PIN mode is selected.
 
     config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
         bool "Persist NAN pairing credentials to NVS"
-        depends on ESP_WIFI_NAN_PAIRING
+        depends on EXAMPLE_WA_PAIRING
         default y
         help
             Cache peer NIK/NPK to NVS so pairing survives a reboot. Also enables
