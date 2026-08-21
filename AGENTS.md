@@ -244,30 +244,30 @@ Two consequences worth internalising:
   (e.g. Galaxy S25). Code guarded by `WA_PAIRING_SUPPORTED` must have a
   passphrase or open fallback; the examples do.
 
-### 10. CI does not cover the newest code paths
+### 10. CI coverage by IDF version
 
-`.gitlab/ci/build.yml` builds against IDF v5.3 through v6.0 for **esp32
-only** — the `build:idf-v6.1` job is commented out pending a stable image.
-Everything gated on >= 6.1 (iOS compatibility, the driver compatibility
-knob, NDPE, group management protection, static ND6) is therefore **never
-compiled in CI**. Android compatibility can be selected on older IDFs, but
-CI does not build that overlay. Build locally against 6.1 before claiming
-a 6.1-only change works.
+`.gitlab/ci/build.yml` builds against IDF v5.3 through v6.1-rc1 for **esp32
+only**. Pairing and password configs are skipped on IDF < 6.1
+(`examples/.build-test-rules.yml`) because those overlays are ignored and
+would emit the same firmware as `default`. The v6.1 job is pinned to
+`espressif/idf:v6.1-rc1` until a rebuilt `release-v6.1` (or final `v6.1`)
+image exists. Android/iOS overlays are human `idf.py --preset` profiles on
+`udp_server` only, not CI.
 
-HIL (`target-tests.yml`) is **esp32-only** and parametrizes pairing / password /
-default (open) as `build_<target>_<config>`. Do not pass `--build-dir`.
-iOS/Android overlays are human `idf.py --preset` profiles on `udp_server` only,
-not CI. Expect strings follow `dut.app.sdkconfig` (`EXAMPLE_WA_PAIRING`, no
-`CONFIG_` prefix — that is how `sdkconfig.json` is keyed). IDF versions that
-ignore the pairing Kconfig still match the open-path logs, so the
-pairing/password cases on v6.0 artifacts run as open.
+HIL (`target-tests.yml`) is **esp32-only**, flashes the v6.1-rc1 artifacts,
+and parametrizes pairing / password / default (open) as
+`build_<target>_<config>`. Do not pass `--build-dir`. Expect strings follow
+`dut.app.sdkconfig` (`EXAMPLE_WA_PAIRING`, no `CONFIG_` prefix — that is how
+`sdkconfig.json` is keyed). CI streams serial with `pytest -sv` and stores
+DUT logs under `pytest-embedded-log/` (pytest-embedded otherwise writes them
+to `/tmp`, which GitLab cannot pick up as artifacts).
 
 Target tests need two boards of the same target on one host and do not run on
 every merge request. Assume a code change is untested on hardware unless you ran
 it yourself:
 
 ```bash
-# build both examples for a target (emits pairing, password, default)
+# build both examples for a target (pairing/password only on IDF >= 6.1)
 pip install idf-build-apps
 idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
 

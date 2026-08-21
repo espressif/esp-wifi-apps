@@ -21,7 +21,8 @@ Build, flash, and peer-platform config live in each example README.
 runs **both** examples at once on **two boards of the same target** wired up to
 the same host: `dut[0]` flashes `udp_server`, `dut[1]` flashes `udp_client`, and
 the test asserts a UDP round trip for each of the three build configs
-(`pairing`, `password`, `default` / open) from the device logs.
+(`pairing`, `password`, `default` / open) from the device logs. Pairing
+and password firmware exist only on IDF >= 6.1.
 
 Prerequisites: two boards of the same target (ESP32) connected
 to the host, and the ESP-IDF environment exported (`. $IDF_PATH/export.sh`).
@@ -34,7 +35,8 @@ in `flasher_args.json`.
 python -m pip install -r components/wifi_aware/examples/requirements.txt
 
 # 2. Build both examples for your target. idf-build-apps writes
-#    build_<target>_{pairing,password,default} for each app.
+#    build_<target>_{pairing,password,default} on IDF >= 6.1; older
+#    IDFs only emit default (pairing/password overlays are no-ops there).
 pip install idf-build-apps
 idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
 

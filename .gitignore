@@ -71,6 +71,9 @@ build
 build_*/
 app_info_*.txt
 
+# pytest-embedded HIL serial logs (--root-logdir)
+pytest-embedded-log/
+
 # lock files for examples and components
 dependencies.lock
 

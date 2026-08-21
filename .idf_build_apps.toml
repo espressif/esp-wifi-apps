@@ -11,11 +11,12 @@ check_warnings = true
 keep_going = true
 
 # The NAN secure-datapath / pairing options and the lwip static-ND6-entry
-# option only exist on some IDF versions. sdkconfig.ci.pairing / .password
-# and the human overlays (sdkconfig.defaults.ios / .android) request them;
-# on IDF versions without those symbols, kconfgen emits an "unknown
-# kconfig symbol" warning. Ignore just those so check_warnings doesn't fail
-# the cross-version build (the options still take effect where they exist).
+# option only exist on some IDF versions. CI skips sdkconfig.ci.pairing /
+# .password below v6.1 (see examples/.build-test-rules.yml). Human overlays
+# (sdkconfig.defaults.ios / .android) and a forced local pairing/password
+# build on older IDF still request those symbols; kconfgen then emits an
+# "unknown kconfig symbol" warning. Ignore just those so check_warnings
+# doesn't fail (the options still take effect where they exist).
 ignore_warning_strs = [
     "unknown kconfig symbol 'ESP_WIFI_NAN_SECURITY'",
     "unknown kconfig symbol 'ESP_WIFI_NAN_PAIRING'",
