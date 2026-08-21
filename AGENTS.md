@@ -17,9 +17,10 @@ components/wifi_aware/        the only component today
   include/wifi_aware.h        the entire public API — start here
   src/                        implementation (private, PRIV_INCLUDE_DIRS)
   Kconfig                     compatibility-mode choice, peer-pool size
-  idf_component.yml           manifest; declares idf >= 5.3.4
+  idf_component.yml           manifest; idf >= 5.3.4, excluding 5.4.0/5.4.1
+  examples/README.md          two-board HIL pytest how-to
   examples/udp_server/        publisher: advertises, responds, echoes UDP
-    CMakePresets.json         human --preset ios / android / default (IDF 6+)
+    CMakePresets.json         human --preset ios / android / default (IDF 6.1+)
     sdkconfig.defaults        open NAN (idf.py / human default)
     sdkconfig.defaults.ios    iOS overlay (preset only, not CI)
     sdkconfig.defaults.android
@@ -223,7 +224,7 @@ service info.
 | NDPE support | `WA_NDPE_SUPPORT` | >= 6.1 |
 | Group management protection | `WA_GROUP_MGMT_PROT_SUPPORTED` | >= 6.1 |
 | Driver compatibility knob | `WA_COMPATIBILITY_MODE_SUPPORTED` | >= 6.1 **and** `CONFIG_ESP_WIFI_NAN_SYNC_ENABLE` |
-| iOS compatibility choice | `CONFIG_WIFI_AWARE_COMPATIBILITY_IOS` | hidden unless `CONFIG_ESP_WIFI_NAN_PAIRING`; `#error` before 6.1 |
+| iOS compatibility choice | `CONFIG_WIFI_AWARE_COMPATIBILITY_IOS` | hidden unless `CONFIG_ESP_WIFI_NAN_PAIRING` (IDF >= 6.1); the option is not offered on older releases |
 | Android compatibility choice | `CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID` | any supported IDF (driver tweaks only from 6.1) |
 | Static ND6 entries (skips the GOT_IP6 wait) | `CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES` | >= 6.1 |
 | Secured NDP | `WA_SECURE_NDP_SUPPORTED` | `CONFIG_ESP_WIFI_NAN_SECURITY` |
@@ -293,7 +294,7 @@ is concerned — grep `pytest_udp_wifi_aware.py` before editing any `ESP_LOG` te
 - Keep `README.md` diagrams in sync with the examples they describe — the mermaid
   charts in `examples/*/README.md` name the actual functions the code calls.
 - The `udp_server` CMake preset named `default` must not set `SDKCONFIG` or
-  `binaryDir`. IDF 6 auto-selects that preset whenever `CMakePresets.json`
+  `binaryDir`. IDF 6.1 auto-selects that preset whenever `CMakePresets.json`
   exists, and pinning `./build/default/sdkconfig` makes `idf-build-apps`
   (`-B build_<target>_<config>`) fail with a missing file. Isolate paths
   only on the explicit `ios` / `android` presets.

@@ -9,50 +9,10 @@ uses IPv6 link-local addresses over a NAN datapath.
 
 | Example | Role | Description |
 | --- | --- | --- |
-| [`udp_server`](udp_server/README.md) | Publisher | Advertises a NAN service (`ESP-Demo` / UDP), then runs a UDP server that echoes back each datagram it receives (prefixed with `OK: `). |
-| [`udp_client`](udp_client/README.md) | Subscriber | Discovers the advertised service, resolves the peer's IPv6 address + port, then periodically sends a UDP message and reads the reply. |
+| [`udp_server`](udp_server/README.md) | Publisher (Advertiser) | Advertises a NAN service (`ESP-Demo` / UDP), then runs a UDP server that echoes back each datagram it receives (prefixed with `OK: `). |
+| [`udp_client`](udp_client/README.md) | Subscriber (Discoverer) | Discovers the advertised service, resolves the peer's IPv6 address + port, then periodically sends a UDP message and reads the reply. |
 
-### How they interact
-
-1. The server advertises the `ESP-Demo` service with `wifi_aware_advertise()` and listens
-   on a UDP port (default `3333`).
-2. The client discovers it with `wifi_aware_discover()` and brings up the NAN datapath
-   with `wifi_aware_connect()`.
-3. The client sends `"Message from ESP32 "`; the server echoes it back as `"OK: ..."`.
-
-Both sides address each other through an opaque `wa_peer_handle_t` handed out by the
-component — in the discovery callback on the client, and on datapath / pairing events
-on the server. The handle is valid for one encounter and is used unchanged across
-connection and teardown. See the [component README](../README.md#identity-model).
-
-`sdkconfig.defaults` is **open NAN** (no passphrase, no pairing). That is what a
-plain `idf.py build` and the HIL pytest flash. PIN pairing and passphrase
-security are opt-in: `udp_server` has `idf.py --preset ios` / `--preset android`
-for phone interop. When pairing is on, both examples default to a **static PIN
-of `0`**.
-
-### Peer compatibility mode
-
-The examples follow the component-wide `CONFIG_WIFI_AWARE_COMPATIBILITY_MODE`
-Kconfig choice. **iOS** requires ESP-IDF v6.1 with NAN pairing
-(`CONFIG_ESP_WIFI_NAN_PAIRING`); the build stops with an `#error` otherwise.
-**Android** can be selected on any supported release: component-level behaviors
-always apply, and the driver-level compatibility knob is used from v6.1.
-Android mode defaults pairing off (`CONFIG_EXAMPLE_WA_PAIRING`) because most
-Android peers do not support it; datapaths then use passphrase-secured NDP.
-
-### Supported targets
-
-Any SoC with Wi-Fi NAN support: ESP32-S2, ESP32, ESP32-C5, ESP32-C61.
-(Targets without `SOC_WIFI_NAN_SUPPORT` are skipped, see `.build-test-rules.yml`.)
-
-## Building and flashing a single example
-
-```bash
-cd udp_server          # or udp_client
-idf.py set-target esp32s2
-idf.py build flash monitor
-```
+Build, flash, and peer-platform config live in each example README.
 
 ## Run locally via pytest automation
 

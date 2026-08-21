@@ -3,14 +3,14 @@
     "configurePresets": [
         {
             "name": "default",
-            "displayName": "ESP peers (open NAN)",
+            "displayName": "ESP compatible open config",
             "cacheVariables": {
                 "SDKCONFIG_DEFAULTS": "sdkconfig.defaults"
             }
         },
         {
             "name": "ios",
-            "displayName": "iOS peer compatibility",
+            "displayName": "iOS compatible pairing config",
             "binaryDir": "build/ios",
             "cacheVariables": {
                 "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.ios",
@@ -19,7 +19,7 @@
         },
         {
             "name": "android",
-            "displayName": "Android peer compatibility",
+            "displayName": "Android compatible security config",
             "binaryDir": "build/android",
             "cacheVariables": {
                 "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.android",

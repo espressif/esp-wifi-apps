@@ -4,4 +4,4 @@ url: "https://github.com/espressif/esp-wifi-apps"
 license: "Apache-2.0"
 dependencies:
   idf:
-    version: ">=5.3.4"
+    version: ">=5.3.4,!=5.4.0,!=5.4.1"

@@ -1,7 +1,7 @@
 menu "Wi-Fi Aware Configuration"
 
     choice WIFI_AWARE_COMPATIBILITY_MODE
-        prompt "Peer platform compatibility"
+        prompt "Platform compatibility mode"
         default WIFI_AWARE_COMPATIBILITY_DEFAULT
         help
             Target peer OS for Wi-Fi Aware interop, applied component-wide at

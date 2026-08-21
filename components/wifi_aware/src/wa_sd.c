@@ -2268,7 +2268,7 @@ esp_err_t wifi_aware_advertise(const wa_publish_cfg_t *cfg, wa_session_handle_t 
     wa_proto_t proto = cfg->proto;
 
     const char *proto_str = wa_proto_str(proto);
-    ESP_LOGI(TAG, "Starting advertisement: instance=%s, service=%s.%s, port=%u, timeout=%lu s",
+    ESP_LOGI(TAG, "Starting advertisement: instance=%s, service=_%s.%s, port=%u, timeout=%lu s",
              instance_name, service_type, proto_str, port, timeout);
 
     /* Fill the context first: the publish parameters are built entirely from
