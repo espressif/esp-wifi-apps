@@ -1,21 +1,21 @@
 menu "Example Configuration"
 
     config EXAMPLE_SERVICE_TYPE
-        string "Service type"
+        string "Service Type"
         default "ESP-Demo"
         help
             Wi-Fi Aware service type to discover. Must match the service type
             advertised by the server.
 
     config EXAMPLE_NAN_PASSPHRASE
-        string "NAN datapath passphrase"
+        string "NAN Datapath Passphrase"
         default "password"
         depends on ESP_WIFI_NAN_SECURITY
         help
             Passphrase for NCS-SK-128 NAN datapath security (8-63 characters).
 
     config EXAMPLE_WA_PAIRING
-        bool "Use NAN pairing for the datapath"
+        bool "Use NAN Pairing for the Datapath"
         depends on ESP_WIFI_NAN_PAIRING
         default n if WIFI_AWARE_COMPATIBILITY_ANDROID
         default y
@@ -27,7 +27,7 @@ menu "Example Configuration"
             peers that do support pairing (e.g. Galaxy S25).
 
     config EXAMPLE_NAN_PAIRING_PIN
-        int "Static pairing PIN (6 digits)"
+        int "Static Pairing PIN (6 digits)"
         range 0 999999
         default 0
         depends on EXAMPLE_WA_PAIRING
@@ -36,7 +36,7 @@ menu "Example Configuration"
             publisher.
 
     config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
-        bool "Persist NAN pairing credentials to NVS"
+        bool "Persist NAN Pairing Credentials to NVS"
         depends on EXAMPLE_WA_PAIRING
         default y
         help

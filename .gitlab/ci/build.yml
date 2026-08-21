@@ -1,5 +1,5 @@
 # Build jobs for ESP-NSD examples
-# Builds against ESP-IDF v5.2, v5.3, v5.4, v5.5, v6.0
+# Builds against ESP-IDF v5.3, v5.4, v5.5, v6.0 for esp32 only.
 
 variables:
   # Registry prefix for the espressif/idf images. Empty = pull directly from
@@ -36,13 +36,7 @@ variables:
       done
   script:
     - pip install idf-build-apps
-    - idf-build-apps build -p components/wifi_aware/examples --recursive
-
-build:idf-v5.2:
-  extends: .build_template
-  image:
-    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v5.2
-    pull_policy: if-not-present
+    - idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
 
 build:idf-v5.3:
   extends: .build_template
@@ -68,8 +62,13 @@ build:idf-v6.0:
     name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v6.0
     pull_policy: always
 
-# TODO: Enable v6.1 before first release
-# Tracks the moving "latest" tag, so always re-pull to avoid pinning a stale image.
+# TODO: When the IDF v6.1 Docker image is ready:
+#   1. Uncomment build:idf-v6.1 below (tracks espressif/idf:latest until a
+#      release-v6.1 tag exists; keep pull_policy: always).
+#   2. In .gitlab/ci/target-tests.yml, point target_test:udp_wifi_aware
+#      needs at build:idf-v6.1 (not also v6.0 — artifacts share build_esp32_*).
+#   3. Pairing/password HIL then flashes real secured firmware instead of
+#      falling through to open NAN on v6.0 artifacts.
 #build:idf-v6.1:
 #  extends: .build_template
 #  image:

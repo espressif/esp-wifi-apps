@@ -1,8 +1,5 @@
-# Hard dependencies for Wi-Fi Aware UDP server
+# Common defaults for ESP-to-ESP (and the base for --preset ios / android).
+# Peer-platform overlays live in sdkconfig.defaults.ios and
+# sdkconfig.defaults.android; they are not applied unless a preset selects them.
 CONFIG_ESP_WIFI_NAN_ENABLE=y
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
-CONFIG_IDF_EXPERIMENTAL_FEATURES=y
-CONFIG_ESP_WIFI_NAN_SECURITY=y
-CONFIG_ESP_WIFI_NAN_PAIRING=y
 CONFIG_LWIP_IPV6=y
-CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES=y

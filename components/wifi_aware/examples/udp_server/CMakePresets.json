@@ -1,0 +1,30 @@
+{
+    "version": 3,
+    "configurePresets": [
+        {
+            "name": "default",
+            "displayName": "ESP compatible open config",
+            "cacheVariables": {
+                "SDKCONFIG_DEFAULTS": "sdkconfig.defaults"
+            }
+        },
+        {
+            "name": "ios",
+            "displayName": "iOS compatible pairing config",
+            "binaryDir": "build/ios",
+            "cacheVariables": {
+                "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.ios",
+                "SDKCONFIG": "./build/ios/sdkconfig"
+            }
+        },
+        {
+            "name": "android",
+            "displayName": "Android compatible security config",
+            "binaryDir": "build/android",
+            "cacheVariables": {
+                "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.android",
+                "SDKCONFIG": "./build/android/sdkconfig"
+            }
+        }
+    ]
+}
