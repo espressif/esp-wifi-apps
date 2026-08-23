@@ -8,6 +8,13 @@
     - if: IDF_TARGET in ["esp32h21", "esp32h4"]
       temporary: true
       reason: not supported yet
+    # sdkconfig.ci.pairing / .password only change firmware from IDF v6.1
+    # (NAN pairing + secured NDP). Older IDFs ignore those Kconfig symbols
+    # and produce the same image as "default"; skip the duplicate builds.
+    - if: CONFIG_NAME == "pairing" and IDF_VERSION < "6.1.0"
+      reason: NAN pairing exists only from IDF v6.1
+    - if: CONFIG_NAME == "password" and IDF_VERSION < "6.1.0"
+      reason: passphrase NDP exists only from IDF v6.1
 
 # UDP Client example
 components/wifi_aware/examples/udp_client:

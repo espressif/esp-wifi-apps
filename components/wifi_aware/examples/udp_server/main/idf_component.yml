@@ -1,6 +1,6 @@
 dependencies:
   espressif/wifi_aware:
-    version: "0.0.1"
+    version: "0.1.0"
     override_path: ../../../
   espressif/button:
     version: "^4.2.0"

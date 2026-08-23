@@ -17,16 +17,15 @@ target_test:udp_wifi_aware:
   tags:
     - esp32_two_dut
   image:
-    # Tracks the moving "latest" tag, so always re-pull to avoid a stale image.
-    name: ${IDF_IMAGE_PREFIX}espressif/idf:latest
-    pull_policy: always
+    # Same pin as build:idf-v6.1. pytest-embedded is pip-installed; the image
+    # only needs to match the flashed IDF generation for esptool/flasher_args.
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:v6.1-rc1
+    pull_policy: if-not-present
   needs:
-    # Flash firmware from the newest IDF build job (build_esp32_*).
-    # TODO: When the IDF v6.1 Docker image is ready, uncomment build:idf-v6.1
-    # in .gitlab/ci/build.yml and point this needs at that job instead. Do not
+    # Flash firmware from the newest IDF build job (build_esp32_*). Do not
     # also need build:idf-v6.0 — both write build_esp32_* and the artifacts
     # would overwrite each other. Pairing/password HIL is real only on v6.1.
-    - job: build:idf-v6.0
+    - job: build:idf-v6.1
       artifacts: true
   rules:
     # Post-merge: always run on the default branch.
@@ -36,18 +35,23 @@ target_test:udp_wifi_aware:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)target_tests(,|$)/'
   script:
     - pip install -r components/wifi_aware/examples/requirements.txt
+    # DUT serial logs default to /tmp/pytest-embedded (outside the workspace),
+    # which is why **/*.log uploaded nothing. Pin them here for artifacts.
+    - mkdir -p pytest-embedded-log
     # No --build-dir: pytest_generate_tests supplies build_esp32_<config>
-    # for pairing, password, and default.
-    - pytest components/wifi_aware/examples/pytest_udp_wifi_aware.py
+    # for pairing, password, and default. -s streams serial into the job log.
+    - pytest -sv components/wifi_aware/examples/pytest_udp_wifi_aware.py
         --count 2
         --target esp32
         --port "/dev/esp-dut0|/dev/esp-dut1"
         --erase-all y
+        --root-logdir pytest-embedded-log
         --junitxml=pytest-junit.xml
   artifacts:
     when: always
     reports:
       junit: pytest-junit.xml
     paths:
-      - "**/*.log"
+      - pytest-junit.xml
+      - pytest-embedded-log/
     expire_in: 1 week

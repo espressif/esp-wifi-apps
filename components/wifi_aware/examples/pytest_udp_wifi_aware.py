@@ -12,10 +12,10 @@ Parametrized over the three idf-build-apps configs (build_<target>_<config>):
   - password (sdkconfig.ci.password): passphrase-secured NDP
   - default  (sdkconfig.ci):          open NAN (same as sdkconfig.defaults)
 
-Expect strings follow the flashed sdkconfig, not the config name: on IDF
-versions without NAN pairing/security the ci overlays are ignored and the
-open-path logs still apply. Marked for ESP32; pass matching ``--target``.
-Do not pass ``--build-dir`` — each case supplies its own.
+Expect strings follow the flashed sdkconfig, not the config name. CI HIL
+flashes v6.1 artifacts, so pairing/password are real secured builds.
+Marked for ESP32; pass matching ``--target``. Do not pass ``--build-dir``
+— each case supplies its own.
 """
 import os
 from typing import Tuple

@@ -1,5 +1,7 @@
 # Build jobs for ESP-NSD examples
-# Builds against ESP-IDF v5.3, v5.4, v5.5, v6.0 for esp32 only.
+# Builds against ESP-IDF v5.3, v5.4, v5.5, v6.0, and v6.1-rc1 for esp32 only.
+# pairing/password configs are compiled only from v6.1 (see
+# components/wifi_aware/examples/.build-test-rules.yml).
 
 variables:
   # Registry prefix for the espressif/idf images. Empty = pull directly from
@@ -21,6 +23,8 @@ variables:
       - "**/build*/*.map"
       - "**/build*/flasher_args.json"
       - "**/build*/config/sdkconfig.json"
+      - "**/build*/build.log"
+      - "app_info_*.txt"
     expire_in: 1 week
     when: always
   before_script:
@@ -36,7 +40,10 @@ variables:
       done
   script:
     - pip install idf-build-apps
-    - idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
+    # -v: INFO (found/skipped apps and disable reasons). Per-app cmake output
+    # is already in build_<target>_<config>/build.log (artifact below).
+    # --build-verbose dumps the full compiler log to the job; omit it in CI.
+    - idf-build-apps build -v -p components/wifi_aware/examples --recursive --target esp32
 
 build:idf-v5.3:
   extends: .build_template
@@ -62,15 +69,12 @@ build:idf-v6.0:
     name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v6.0
     pull_policy: always
 
-# TODO: When the IDF v6.1 Docker image is ready:
-#   1. Uncomment build:idf-v6.1 below (tracks espressif/idf:latest until a
-#      release-v6.1 tag exists; keep pull_policy: always).
-#   2. In .gitlab/ci/target-tests.yml, point target_test:udp_wifi_aware
-#      needs at build:idf-v6.1 (not also v6.0 — artifacts share build_esp32_*).
-#   3. Pairing/password HIL then flashes real secured firmware instead of
-#      falling through to open NAN on v6.0 artifacts.
-#build:idf-v6.1:
-#  extends: .build_template
-#  image:
-#    name: ${IDF_IMAGE_PREFIX}espressif/idf:latest
-#    pull_policy: always
+# Pin to the v6.1-rc1 snapshot until a rebuilt release-v6.1 (or final v6.1)
+# image exists. Do not use latest (master) or the current release-v6.1 tag
+# (last pushed before rc1). Switch the image and pull_policy: always once
+# the moving 6.1 line is current.
+build:idf-v6.1:
+  extends: .build_template
+  image:
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:v6.1-rc1
+    pull_policy: if-not-present
