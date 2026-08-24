@@ -11,19 +11,19 @@
         {
             "name": "ios",
             "displayName": "iOS compatible pairing config",
-            "binaryDir": "build/ios",
+            "binaryDir": "build_ios",
             "cacheVariables": {
                 "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.ios",
-                "SDKCONFIG": "./build/ios/sdkconfig"
+                "SDKCONFIG": "./build_ios/sdkconfig"
             }
         },
         {
             "name": "android",
             "displayName": "Android compatible security config",
-            "binaryDir": "build/android",
+            "binaryDir": "build_android",
             "cacheVariables": {
                 "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.android",
-                "SDKCONFIG": "./build/android/sdkconfig"
+                "SDKCONFIG": "./build_android/sdkconfig"
             }
         }
     ]

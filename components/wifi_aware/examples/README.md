@@ -24,7 +24,7 @@ the test asserts a UDP round trip for each of the three build configs
 (`pairing`, `password`, `default` / open) from the device logs. Pairing
 and password firmware exist only on IDF >= 6.1.
 
-Prerequisites: two boards of the same target (ESP32) connected
+Prerequisites: two boards of the same target (ESP32-S2 in CI) connected
 to the host, and the ESP-IDF environment exported (`. $IDF_PATH/export.sh`).
 IDF v6+ firmware needs **pytest-embedded 2.8+** (and its esptool 5.x dep):
 pytest-embedded 1.x + esptool 4.x reject hyphenated `--before default-reset`
@@ -38,11 +38,11 @@ python -m pip install -r components/wifi_aware/examples/requirements.txt
 #    build_<target>_{pairing,password,default} on IDF >= 6.1; older
 #    IDFs only emit default (pairing/password overlays are no-ops there).
 pip install idf-build-apps
-idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
+idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32s2
 
 # 3. Run the test (from the repo root). Do not pass --build-dir; the suite
 #    parametrizes it. conftest.py sets --count 2, bench ports when present,
 #    and --erase-all when not passed. --target must match the build.
 pytest -s components/wifi_aware/examples/pytest_udp_wifi_aware.py \
-  --target esp32
+  --target esp32s2
 ```

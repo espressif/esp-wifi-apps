@@ -1,5 +1,5 @@
 # Hardware-in-the-loop target tests for ESP-NSD
-# Runs on a runner with two ESP32 boards wired up for the NAN UDP examples.
+# Runs on a runner with two ESP32-S2 boards wired up for the NAN UDP examples.
 #
 # These jobs run on the default branch (i.e. after a merge), and on a merge
 # request only when it carries the "target_tests" label. This keeps regular MR
@@ -12,18 +12,18 @@
 
 target_test:udp_wifi_aware:
   stage: target_test
-  # NOTE: this tag must match the GitLab runner registered for the 2x ESP32
+  # NOTE: this tag must match the GitLab runner registered for the 2x ESP32-S2
   # bench. Update it to your runner's actual tag(s).
   tags:
-    - esp32_two_dut
+    - esp32s2_two_dut
   image:
     # Same pin as build:idf-v6.1. pytest-embedded is pip-installed; the image
     # only needs to match the flashed IDF generation for esptool/flasher_args.
-    name: ${IDF_IMAGE_PREFIX}espressif/idf:v6.1-rc1
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v6.1
     pull_policy: if-not-present
   needs:
-    # Flash firmware from the newest IDF build job (build_esp32_*). Do not
-    # also need build:idf-v6.0 — both write build_esp32_* and the artifacts
+    # Flash firmware from the newest IDF build job (build_esp32s2_*). Do not
+    # also need build:idf-v6.0 — both write build_esp32s2_* and the artifacts
     # would overwrite each other. Pairing/password HIL is real only on v6.1.
     - job: build:idf-v6.1
       artifacts: true
@@ -38,12 +38,12 @@ target_test:udp_wifi_aware:
     # DUT serial logs default to /tmp/pytest-embedded (outside the workspace),
     # which is why **/*.log uploaded nothing. Pin them here for artifacts.
     - mkdir -p pytest-embedded-log
-    # No --build-dir: pytest_generate_tests supplies build_esp32_<config>
+    # No --build-dir: pytest_generate_tests supplies build_esp32s2_<config>
     # for pairing, password, and default. -s streams serial into the job log.
     - pytest -sv components/wifi_aware/examples/pytest_udp_wifi_aware.py
         --count 2
-        --target esp32
-        --port "/dev/esp-dut0|/dev/esp-dut1"
+        --target esp32s2
+        --port "/dev/esp-s2-dut0|/dev/esp-s2-dut1"
         --erase-all y
         --root-logdir pytest-embedded-log
         --junitxml=pytest-junit.xml

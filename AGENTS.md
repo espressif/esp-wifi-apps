@@ -246,15 +246,18 @@ Two consequences worth internalising:
 
 ### 10. CI coverage by IDF version
 
-`.gitlab/ci/build.yml` builds against IDF v5.3 through v6.1-rc1 for **esp32
-only**. Pairing and password configs are skipped on IDF < 6.1
+`.gitlab/ci/build.yml` builds against IDF v5.3 through v6.1 for **esp32s2
+only**. All IDF jobs use `pull_policy: if-not-present` so the runner keeps the
+five `espressif/idf` tags (~tens of GiB, the intended cache). Do not
+`docker system prune -af` on that host or every pipeline re-downloads them;
+`docker image prune -f` is enough for dangling layers. Compile speed comes
+from a per-job ccache (`CCACHE_MAXSIZE=2G`). Pairing and password configs are skipped on IDF < 6.1
 (`examples/.build-test-rules.yml`) because those overlays are ignored and
-would emit the same firmware as `default`. The v6.1 job is pinned to
-`espressif/idf:v6.1-rc1` until a rebuilt `release-v6.1` (or final `v6.1`)
-image exists. Android/iOS overlays are human `idf.py --preset` profiles on
+would emit the same firmware as `default`. The v6.1 job uses
+`espressif/idf:release-v6.1` (moving `release/v6.1` branch). Android/iOS overlays are human `idf.py --preset` profiles on
 `udp_server` only, not CI.
 
-HIL (`target-tests.yml`) is **esp32-only**, flashes the v6.1-rc1 artifacts,
+HIL (`target-tests.yml`) is **esp32s2-only**, flashes the v6.1 artifacts,
 and parametrizes pairing / password / default (open) as
 `build_<target>_<config>`. Do not pass `--build-dir`. Expect strings follow
 `dut.app.sdkconfig` (`EXAMPLE_WA_PAIRING`, no `CONFIG_` prefix — that is how
@@ -269,11 +272,11 @@ it yourself:
 ```bash
 # build both examples for a target (pairing/password only on IDF >= 6.1)
 pip install idf-build-apps
-idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32
+idf-build-apps build -p components/wifi_aware/examples --recursive --target esp32s2
 
 # two-board round trip (from the repo root); do not pass --build-dir
 pytest -s components/wifi_aware/examples/pytest_udp_wifi_aware.py \
-  --target esp32
+  --target esp32s2
 ```
 
 The pytest asserts on **log strings emitted by the component and the examples**

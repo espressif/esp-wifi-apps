@@ -1,5 +1,5 @@
 # Build jobs for ESP-NSD examples
-# Builds against ESP-IDF v5.3, v5.4, v5.5, v6.0, and v6.1-rc1 for esp32 only.
+# Builds against ESP-IDF v5.3, v5.4, v5.5, v6.0, and v6.1 for esp32s2 only.
 # pairing/password configs are compiled only from v6.1 (see
 # components/wifi_aware/examples/.build-test-rules.yml).
 
@@ -10,10 +10,27 @@ variables:
   #   - "<internal-registry-mirror>/"           -> on-network registry mirror
   # (keep the trailing slash).
   IDF_IMAGE_PREFIX: ""
+  # Persist ccache across pipelines (GitLab cache on the runner). Cap size so
+  # it cannot grow into the image-cache disk budget. The IDF Docker image
+  # already enables ccache; CCACHE_DIR must live in the project dir so
+  # cache: paths can upload it.
+  IDF_CCACHE_ENABLE: "1"
+  CCACHE_DIR: "$CI_PROJECT_DIR/.ccache"
+  CCACHE_MAXSIZE: "2G"
+  CCACHE_COMPRESS: "1"
 
 .build_template:
   stage: build
   tags: [build]
+  # Reuse compile cache per IDF version. 5 jobs × 2G is the bound; do not
+  # docker system prune -af on the runner or every pipeline re-pulls ~4G
+  # compressed per espressif/idf tag. Dangling-only: docker image prune -f.
+  cache:
+    key: "ccache-$CI_JOB_NAME"
+    paths:
+      - .ccache/
+    when: always
+    policy: pull-push
   artifacts:
     paths:
       - "**/build*/bootloader/*.bin"
@@ -43,7 +60,7 @@ variables:
     # -v: INFO (found/skipped apps and disable reasons). Per-app cmake output
     # is already in build_<target>_<config>/build.log (artifact below).
     # --build-verbose dumps the full compiler log to the job; omit it in CI.
-    - idf-build-apps build -v -p components/wifi_aware/examples --recursive --target esp32
+    - idf-build-apps build -v -p components/wifi_aware/examples --recursive --target esp32s2
 
 build:idf-v5.3:
   extends: .build_template
@@ -67,14 +84,11 @@ build:idf-v6.0:
   extends: .build_template
   image:
     name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v6.0
-    pull_policy: always
+    pull_policy: if-not-present
 
-# Pin to the v6.1-rc1 snapshot until a rebuilt release-v6.1 (or final v6.1)
-# image exists. Do not use latest (master) or the current release-v6.1 tag
-# (last pushed before rc1). Switch the image and pull_policy: always once
-# the moving 6.1 line is current.
+# Keep if-not-present so the runner caches it; bump or re-pull when Hub rebuilds.
 build:idf-v6.1:
   extends: .build_template
   image:
-    name: ${IDF_IMAGE_PREFIX}espressif/idf:v6.1-rc1
+    name: ${IDF_IMAGE_PREFIX}espressif/idf:release-v6.1
     pull_policy: if-not-present
