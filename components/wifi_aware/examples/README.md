@@ -43,6 +43,8 @@ idf-build-apps build -p components/wifi_aware/examples --recursive --target esp3
 # 3. Run the test (from the repo root). Do not pass --build-dir; the suite
 #    parametrizes it. conftest.py sets --count 2, bench ports when present,
 #    and --erase-all when not passed. --target must match the build.
+#    When the session ends, both DUTs are erased so leftover NAN firmware
+#    does not keep advertising (CI does the same in after_script).
 pytest -s components/wifi_aware/examples/pytest_udp_wifi_aware.py \
   --target esp32s2
 ```
