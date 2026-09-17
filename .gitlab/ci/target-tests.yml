@@ -47,6 +47,21 @@ target_test:udp_wifi_aware:
         --erase-all y
         --root-logdir pytest-embedded-log
         --junitxml=pytest-junit.xml
+  # --erase-all only wipes flash before programming each case. After the last
+  # one the NAN examples stay resident and keep advertising, which leaves the
+  # bench noisy for the next job or a human. Erase both DUTs here so cleanup
+  # still runs if pytest is killed or the job times out (sessionfinish would
+  # not). Failures are logged and ignored so a sanitization glitch cannot
+  # turn a passing HIL run red. esptool 5 (from requirements.txt) wants
+  # hyphenated erase-flash.
+  after_script:
+    - |
+      echo "Sanitizing HIL DUTs (erase-flash) so leftover NAN firmware does not keep advertising"
+      for port in /dev/esp-s2-dut0 /dev/esp-s2-dut1; do
+        echo "erase-flash ${port}"
+        python -m esptool --chip esp32s2 --port "${port}" erase-flash \
+          || echo "WARNING: failed to erase ${port}"
+      done
   artifacts:
     when: always
     reports:
