@@ -1,0 +1,20 @@
+# Common defaults for ESP-to-ESP (and the base for --preset ios / android).
+# Peer-platform overlays live in sdkconfig.defaults.ios and
+# sdkconfig.defaults.android; they are not applied unless a preset selects them.
+# Chip throughput tuning is in sdkconfig.defaults.<target> and is picked up by
+# a normal idf.py build.
+CONFIG_ESP_WIFI_NAN_ENABLE=y
+CONFIG_LWIP_IPV6=y
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_ESP_INT_WDT=n
+CONFIG_ESP_TASK_WDT_EN=n
+
+# Prefer higher Wi-Fi / lwIP throughput for iperf.
+CONFIG_ESP_WIFI_IRAM_OPT=y
+CONFIG_ESP_WIFI_RX_IRAM_OPT=y
+CONFIG_LWIP_IRAM_OPTIMIZATION=y
+
+# Keep the TCP listen socket open longer than the iperf default (5 s) so the
+# client has time to bring the NAN datapath up. Stay below the server stop
+# timeout in iperf_server.c, since accept() cannot be interrupted.
+CONFIG_IPERF_DEF_SOCKET_ACCEPT_TIMEOUT=10

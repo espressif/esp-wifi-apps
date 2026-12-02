@@ -23,3 +23,7 @@ components/wifi_aware/examples/udp_client:
 # UDP Server example
 components/wifi_aware/examples/udp_server:
   <<: *default_rules
+
+# iperf server example
+components/wifi_aware/examples/iperf_server:
+  <<: *default_rules

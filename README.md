@@ -25,6 +25,7 @@ The matrix below summarizes what each component does and where it runs.
 | --- | --- | --- | --- |
 | UDP echo server | `wifi_aware` | Publisher — advertises a NAN service and echoes UDP datagrams | [`components/wifi_aware/examples/udp_server`](components/wifi_aware/examples/udp_server/) |
 | UDP client | `wifi_aware` | Subscriber — discovers the service, pairs, and exchanges UDP | [`components/wifi_aware/examples/udp_client`](components/wifi_aware/examples/udp_client/) |
+| iperf server | `wifi_aware` | Publisher — advertises `ESP-iperf` and runs an iperf server | [`components/wifi_aware/examples/iperf_server`](components/wifi_aware/examples/iperf_server/) |
 
 See each component's README for build/flash instructions and the protocol flow.
 

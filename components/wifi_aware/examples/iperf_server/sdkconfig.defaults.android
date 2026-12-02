@@ -1,0 +1,10 @@
+# Android peer compatibility. Applied on top of sdkconfig.defaults
+# by: idf.py --preset android
+#
+# CONFIG_EXAMPLE_WA_PAIRING defaults off in this mode (most Android peers
+# do not support NAN pairing); datapaths use passphrase-secured NDP.
+# Component-level Android behavior works on any supported IDF; driver-level
+# compatibility tweaks apply from v6.1.
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_ESP_WIFI_NAN_SECURITY=y
+CONFIG_WIFI_AWARE_COMPATIBILITY_ANDROID=y

@@ -97,6 +97,7 @@ DCEA capability bits) are available any time via
   service, responds to pairing, serves clients
 - [udp_client](examples/udp_client/) — discovers, pairs
   (or verifies), connects and exchanges UDP datagrams
+- [iperf_server](examples/iperf_server/) — advertises `ESP-iperf` and runs iperf
 
 ## Supported Targets
 
