@@ -11,6 +11,7 @@ uses IPv6 link-local addresses over a NAN datapath.
 | --- | --- | --- |
 | [`udp_server`](udp_server/README.md) | Publisher (Advertiser) | Advertises a NAN service (`ESP-Demo` / UDP), then runs a UDP server that echoes back each datagram it receives (prefixed with `OK: `). |
 | [`udp_client`](udp_client/README.md) | Subscriber (Discoverer) | Discovers the advertised service, resolves the peer's IPv6 address + port, then periodically sends a UDP message and reads the reply. |
+| [`iperf_server`](iperf_server/README.md) | Publisher (Advertiser) | Advertises `ESP-iperf` (UDP by default) and runs an iperf server on port `5001`. |
 
 Build, flash, and peer-platform config live in each example README.
 

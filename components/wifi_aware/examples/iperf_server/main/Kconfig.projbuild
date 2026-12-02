@@ -1,0 +1,109 @@
+menu "Example Configuration"
+
+    config EXAMPLE_INSTANCE_NAME
+        string "Service Instance Name"
+        default "ESP iperf Server"
+        help
+            Wi-Fi Aware service instance name advertised by this server.
+
+    config EXAMPLE_SERVICE_TYPE
+        string "Service Type"
+        default "ESP-iperf"
+        help
+            Wi-Fi Aware service type advertised by this server. The client must
+            discover the same service type.
+
+    config EXAMPLE_WA_PAIRING
+        bool "Use NAN Pairing for the Datapath"
+        depends on ESP_WIFI_NAN_PAIRING
+        default n if WIFI_AWARE_COMPATIBILITY_ANDROID
+        default y
+        help
+            Secure the datapath with PIN-code NAN pairing. When disabled,
+            the example uses the NAN passphrase instead — the flow most
+            Android peers support (iOS peers require pairing). Defaults off
+            in Android compatibility mode, but can be enabled for Android
+            peers that do support pairing (e.g. Galaxy S25).
+
+    config EXAMPLE_PAIRING_NAME
+        string "Pairing Name"
+        default "My ESP"
+        depends on EXAMPLE_WA_PAIRING
+        help
+            Pairing alias advertised to peers (max 15 characters).
+
+    config EXAMPLE_PORT
+        int "iperf listen port"
+        range 1 65535
+        default 5001
+        help
+            Local port the NAN service advertises and the iperf server binds to.
+
+    choice EXAMPLE_IPERF_PROTO
+        prompt "iperf protocol"
+        default EXAMPLE_IPERF_PROTO_UDP
+        help
+            Transport used for the iperf test. Must match the client. This is
+            also the protocol encoded in the NAN service name.
+
+        config EXAMPLE_IPERF_PROTO_UDP
+            bool "UDP"
+
+        config EXAMPLE_IPERF_PROTO_TCP
+            bool "TCP"
+    endchoice
+
+    config EXAMPLE_IPERF_DURATION_SEC
+        int "iperf server runtime (seconds)"
+        range 1 86400
+        default 30
+        help
+            How long one iperf server instance runs after a client sends the
+            first byte. The listen socket stays open until that session ends,
+            then the example opens the port again.
+
+    config EXAMPLE_IPERF_INTERVAL_SEC
+        int "iperf report interval (seconds)"
+        range 1 60
+        default 3
+
+    config EXAMPLE_NAN_PASSPHRASE
+        string "NAN Datapath Passphrase"
+        default "password"
+        depends on ESP_WIFI_NAN_SECURITY
+        help
+            Passphrase for NCS-SK-128 NAN datapath security (8-63 characters).
+
+    choice EXAMPLE_NAN_PAIRING_PIN_MODE
+        prompt "NAN Pairing PIN Mode"
+        depends on EXAMPLE_WA_PAIRING
+        default EXAMPLE_NAN_PAIRING_PIN_STATIC
+        help
+            Static uses a fixed PIN from menuconfig. Dynamic generates a random
+            6-digit PIN at startup.
+
+        config EXAMPLE_NAN_PAIRING_PIN_STATIC
+            bool "Static PIN"
+
+        config EXAMPLE_NAN_PAIRING_PIN_DYNAMIC
+            bool "Dynamic PIN (random)"
+    endchoice
+
+    config EXAMPLE_NAN_PAIRING_PIN
+        int "Static Pairing PIN (6 digits)"
+        range 0 999999
+        default 0
+        depends on EXAMPLE_WA_PAIRING && EXAMPLE_NAN_PAIRING_PIN_STATIC
+        help
+            6-digit PIN used for NAN pairing when static PIN mode is selected.
+
+    config EXAMPLE_NAN_PAIRING_PERSISTENT_STORAGE
+        bool "Persist NAN Pairing Credentials to NVS"
+        depends on EXAMPLE_WA_PAIRING
+        default y
+        help
+            Cache peer NIK/NPK to NVS so pairing survives a reboot. Also enables
+            the BOOT-button re-pair trigger (long press erases creds, single
+            press restarts the service).
+
+endmenu

@@ -1,0 +1,10 @@
+dependencies:
+  espressif/wifi_aware:
+    version: "0.1.0"
+    override_path: ../../../
+  espressif/button:
+    version: "^4.2.0"
+    rules:
+      - if: "idf_version >=6.1"
+  espressif/iperf:
+    version: "*"
