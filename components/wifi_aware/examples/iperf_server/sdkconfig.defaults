@@ -15,6 +15,6 @@ CONFIG_ESP_WIFI_RX_IRAM_OPT=y
 CONFIG_LWIP_IRAM_OPTIMIZATION=y
 
 # Keep the TCP listen socket open longer than the iperf default (5 s) so the
-# client has time to bring the NAN datapath up. Stay below the server stop
-# timeout in iperf_server.c, since accept() cannot be interrupted.
-CONFIG_IPERF_DEF_SOCKET_ACCEPT_TIMEOUT=10
+# client has time to bring the NAN datapath up. iperf_server.c derives its
+# stop timeout from this value, since accept() cannot be interrupted.
+CONFIG_IPERF_DEF_SOCKET_ACCEPT_TIMEOUT=30

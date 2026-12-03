@@ -4,7 +4,7 @@
 # Wi-Fi Aware iperf Server Example
 
 Publisher for Wi-Fi Aware iperf tests. It advertises `ESP-iperf` and, once the
-NAN datapath has an IPv6 address, runs an iperf server. The default is UDP on port `5001`
+NAN datapath has an IPv6 address, runs an iperf server. The default is TCP on port `5001`
 for 30 seconds. Connect to it from a Wi-Fi Aware peer that runs an iperf client.
 
 Service discovery and datapath security live in `example_wifi_aware.c`. The iperf socket
