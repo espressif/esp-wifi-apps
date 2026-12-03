@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <inttypes.h>
+#include <sys/param.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -22,7 +23,10 @@
 #endif
 
 #define PORT CONFIG_EXAMPLE_PORT
-#define IPERF_SERVER_STOP_TIMEOUT_MS 15000
+/* A pending TCP accept() or UDP receive cannot be interrupted, so wait a bit
+ * longer than the longer of the two iperf socket timeouts. */
+#define IPERF_SERVER_STOP_TIMEOUT_MS \
+    ((MAX(CONFIG_IPERF_DEF_SOCKET_ACCEPT_TIMEOUT, CONFIG_IPERF_DEF_SOCKET_RX_TIMEOUT) + 5) * 1000)
 
 static const char *TAG = "iperf_server";
 static SemaphoreHandle_t s_done_sem;
@@ -143,8 +147,8 @@ static void stop_iperf_server(void)
 
     if (s_server_stopped_sem != NULL && s_iperf_task != NULL &&
             s_iperf_task != xTaskGetCurrentTaskHandle()) {
-        /* The UDP receive socket can remain blocked for up to 10 seconds
-         * after iperf_stop_instance() marks the instance stopped. */
+        /* A TCP accept() or UDP receive can remain blocked until its socket
+         * timeout after iperf_stop_instance() marks the instance stopped. */
         if (xSemaphoreTake(s_server_stopped_sem,
                            pdMS_TO_TICKS(IPERF_SERVER_STOP_TIMEOUT_MS)) != pdTRUE) {
             ESP_LOGW(TAG, "Timed out waiting for iperf server task to stop");

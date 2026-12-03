@@ -41,7 +41,7 @@ menu "Example Configuration"
 
     choice EXAMPLE_IPERF_PROTO
         prompt "iperf protocol"
-        default EXAMPLE_IPERF_PROTO_UDP
+        default EXAMPLE_IPERF_PROTO_TCP
         help
             Transport used for the iperf test. Must match the client. This is
             also the protocol encoded in the NAN service name.
